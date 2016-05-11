@@ -2,13 +2,26 @@
  * @file space.cpp
  * Adds or removes inter-chunk spaces.
  *
+ * Informations
+ *   "Ignore" means do not change it.
+ *   "Add" in the context of spaces means make sure there is at least 1.
+ *   "Add" elsewhere means make sure one is present.
+ *   "Remove" mean remove the space/brace/newline/etc.
+ *   "Force" in the context of spaces means ensure that there is exactly 1.
+ *   "Force" in other contexts means the same as "add".
+ *
+ *   Rmk: spaces = space + nl
+ *
  * @author  Ben Gardner
+ * @author  Guy Maurel since version 0.62 for uncrustify4Qt
+ *          October 2015, 2016
  * @license GPL v2+
  */
 #include "uncrustify_types.h"
 #include "chunk_list.h"
 #include "prototypes.h"
 #include "char_table.h"
+#include "options_for_QT.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -68,10 +81,11 @@ struct no_space_table_s no_space_table[] =
    { CT_OC_SEL_NAME,    CT_OC_SEL_NAME   },
 };
 
-#define log_rule(rule)                                        \
-   do { if (log_sev_on(LSPACE)) {                             \
-      log_rule2(__LINE__, (rule), first, second, complete); } \
+#define log_rule(rule)                                             \
+   do { if (log_sev_on(LSPACE)) {                                  \
+           log_rule2(__LINE__, (rule), first, second, complete); } \
    } while (0)
+
 
 static void log_rule2(int line, const char *rule, chunk_t *first, chunk_t *second, bool complete)
 {
@@ -81,9 +95,9 @@ static void log_rule2(int line, const char *rule, chunk_t *first, chunk_t *secon
       LOG_FMT(LSPACE, "Spacing: line %d [%s/%s] '%s' <===> [%s/%s] '%s' : %s[%d]%s",
               first->orig_line,
               get_token_name(first->type), get_token_name(first->parent_type),
-              first->str.c_str(),
+              first->text(),
               get_token_name(second->type), get_token_name(second->parent_type),
-              second->str.c_str(),
+              second->text(),
               rule, line,
               complete ? "\n" : "");
    }
@@ -183,19 +197,19 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
    if (first->type == CT_FOR_COLON)
    {
       log_rule("sp_after_for_colon");
-      return cpd.settings[UO_sp_after_for_colon].a;
+      return(cpd.settings[UO_sp_after_for_colon].a);
    }
    if (second->type == CT_FOR_COLON)
    {
       log_rule("sp_before_for_colon");
-      return cpd.settings[UO_sp_before_for_colon].a;
+      return(cpd.settings[UO_sp_before_for_colon].a);
    }
 
    if ((first->type == CT_QUESTION) && (second->type == CT_COND_COLON))
    {
       if (cpd.settings[UO_sp_cond_ternary_short].a != AV_IGNORE)
       {
-         return cpd.settings[UO_sp_cond_ternary_short].a;
+         return(cpd.settings[UO_sp_cond_ternary_short].a);
       }
    }
 
@@ -336,15 +350,15 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
       {
       case 0:
          log_rule("orig_prev_sp-REMOVE");
-         return AV_REMOVE;
+         return(AV_REMOVE);
 
       case 1:
          log_rule("orig_prev_sp-FORCE");
-         return AV_FORCE;
+         return(AV_FORCE);
 
       default:
          log_rule("orig_prev_sp-ADD");
-         return AV_ADD;
+         return(AV_ADD);
       }
    }
 
@@ -418,7 +432,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
       /* '::' at the start of an identifier is not member access, but global scope operator.
        * Detect if previous chunk is keyword
        */
-      switch(first->type)
+      switch (first->type)
       {
       case CT_SBOOL:
       case CT_SASSIGN:
@@ -444,12 +458,13 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
       case CT_USING:
          log_rule("FORCE");
          return(AV_FORCE);
+
       default:
          break;
       }
 
-      if((first->type == CT_WORD) || (first->type == CT_TYPE) || (first->type == CT_PAREN_CLOSE) ||
-        CharTable::IsKw1(first->str[0]))
+      if ((first->type == CT_WORD) || (first->type == CT_TYPE) || (first->type == CT_PAREN_CLOSE) ||
+          CharTable::IsKw1(first->str[0]))
       {
          log_rule("sp_before_dc");
          return(cpd.settings[UO_sp_before_dc].a);
@@ -465,12 +480,12 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
          if (second->type == CT_COMMA)
          {
             log_rule("sp_between_mdatype_commas");
-            return cpd.settings[UO_sp_between_mdatype_commas].a;
+            return(cpd.settings[UO_sp_between_mdatype_commas].a);
          }
          else
          {
             log_rule("sp_after_mdatype_commas");
-            return cpd.settings[UO_sp_after_mdatype_commas].a;
+            return(cpd.settings[UO_sp_after_mdatype_commas].a);
          }
       }
       else
@@ -485,7 +500,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
           (first->parent_type == CT_TYPE))
       {
          log_rule("sp_before_mdatype_commas");
-         return cpd.settings[UO_sp_before_mdatype_commas].a;
+         return(cpd.settings[UO_sp_before_mdatype_commas].a);
       }
       if ((first->type == CT_PAREN_OPEN) &&
           (cpd.settings[UO_sp_paren_comma].a != AV_IGNORE))
@@ -536,10 +551,21 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
       return(AV_REMOVE);
    }
 
-   /* "((" vs "( (" */
+   /* "((" vs "( (" or "))" vs ") )" */
    if ((chunk_is_str(first, "(", 1) && chunk_is_str(second, "(", 1)) ||
        (chunk_is_str(first, ")", 1) && chunk_is_str(second, ")", 1)))
    {
+      // test if we are within a SIGNAL/SLOT call
+      if (QT_SIGNAL_SLOT_found)
+      {
+         if ((first->type == CT_FPAREN_CLOSE) && (second->type == CT_FPAREN_CLOSE))
+         {
+            if (second->level == (QT_SIGNAL_SLOT_level))
+            {
+               restoreValues = true;
+            }
+         }
+      }
       log_rule("sp_paren_paren");
       return(cpd.settings[UO_sp_paren_paren].a);
    }
@@ -978,6 +1004,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
 
    if (first->type == CT_C99_MEMBER)
    {
+      // always remove space(s) after then '.' of a C99-member
       log_rule("REMOVE");
       return(AV_REMOVE);
    }
@@ -1041,7 +1068,9 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
       return(cpd.settings[UO_sp_getset_brace].a);
    }
 
-   if (((first->type == CT_WORD) || (first->type == CT_WORD)) &&
+   //if (((first->type == CT_WORD) || (first->type == CT_WORD)) &&   Coverity CID 76001 Same on both sides, 2016-03-16
+   //    (second->type == CT_BRACE_OPEN))
+   if ((first->type == CT_WORD) &&
        (second->type == CT_BRACE_OPEN))
    {
       if (first->parent_type == CT_NAMESPACE)
@@ -1114,6 +1143,17 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
       {
          log_rule("sp_inside_fparens");
          return(cpd.settings[UO_sp_inside_fparens].a);
+      }
+      // test if we are within a SIGNAL/SLOT call
+      if (QT_SIGNAL_SLOT_found)
+      {
+         if (first->type == CT_FPAREN_CLOSE)
+         {
+            if (second->level == (QT_SIGNAL_SLOT_level + 1))
+            {
+               restoreValues = true;
+            }
+         }
       }
       log_rule("sp_inside_fparen");
       return(cpd.settings[UO_sp_inside_fparen].a);
@@ -1312,7 +1352,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
         (second->type == CT_TPAREN_OPEN)))
    {
       log_rule("sp_ptr_star_paren");
-      return cpd.settings[UO_sp_ptr_star_paren].a;
+      return(cpd.settings[UO_sp_ptr_star_paren].a);
    }
 
    if ((first->type == CT_PTR_TYPE) &&
@@ -1648,7 +1688,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
    if ((first->type == CT_EXTERN) && (second->type == CT_PAREN_OPEN))
    {
       log_rule("sp_extern_paren");
-      return cpd.settings[UO_sp_extern_paren].a;
+      return(cpd.settings[UO_sp_extern_paren].a);
    }
 
    for (idx = 0; idx < (int)ARRAY_SIZE(no_space_table); idx++)
@@ -1665,7 +1705,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int& min_sp, bool comp
    }
    log_rule("ADD");
    return(AV_ADD);
-}
+} // do_space
 
 
 /**
@@ -1689,15 +1729,29 @@ void space_text(void)
    column = pc->column;
    while (pc != NULL)
    {
-      next = chunk_get_next(pc);
-      while (chunk_is_blank(next) && !chunk_is_newline(next))
-      {
-         LOG_FMT(LSPACE, "%s: %d:%d Skip %s (%d+%d)\n", __func__,
-                 next->orig_line, next->orig_col, get_token_name(next->type),
-                 pc->column, pc->str.size());
-         next->column = pc->column + pc->str.size();
-         next         = chunk_get_next(next);
-      }
+      //LOG_FMT(LGUY, "%s: %d:%d [%d] %s\n", __func__, pc->orig_line, pc->orig_col, __LINE__, pc->text());
+      if ((strcmp(pc->text(), "SIGNAL") == 0) ||
+          (strcmp(pc->text(), "SLOT") == 0))
+      {  // guy 2015-09-22
+         LOG_FMT(LGUY, "%d: [%d] type %s SIGNAL/SLOT found\n",
+                 pc->orig_line, __LINE__, get_token_name(pc->type));
+         // flag the chunk for a second processing
+         chunk_flags_set(pc, PCF_IN_QT_MACRO);
+
+         // save the values
+         save_set_options_for_QT(pc->level);
+      } // guy
+        // Bug # 637
+        //next = chunk_get_next(pc);
+        //while (chunk_is_blank(next) && !chunk_is_newline(next))
+        //{
+        //   LOG_FMT(LSPACE, "%s: %d:%d Skip %s (%d+%d)\n", __func__,
+        //           next->orig_line, next->orig_col, get_token_name(next->type),
+        //           pc->column, pc->str.size());
+        //   next->column = pc->column + pc->str.size();
+        //   next         = chunk_get_next(next);
+        //}
+      next = pc->next;
       if (!next)
       {
          break;
@@ -1731,7 +1785,7 @@ void space_text(void)
           * Two chunks -- "()" and "[]" will always tokenize differently.
           * They are always safe to not have a space after them.
           */
-         pc->flags &= ~PCF_FORCE_SPACE;
+         chunk_flags_clr(pc, PCF_FORCE_SPACE);
          if ((pc->len() > 0) &&
              !chunk_is_str(pc, "[]", 2) &&
              !chunk_is_str(pc, "{{", 2) &&
@@ -1752,7 +1806,7 @@ void space_text(void)
                if (kw1 && kw2)
                {
                   /* back-to-back words need a space */
-                  pc->flags |= PCF_FORCE_SPACE;
+                  chunk_flags_set(pc, PCF_FORCE_SPACE);
                }
                else if (!kw1 && !kw2 && (pc->len() < 4) && (next->len() < 4))
                {
@@ -1784,7 +1838,7 @@ void space_text(void)
                      }
                      else
                      {
-                        pc->flags |= PCF_FORCE_SPACE;
+                        chunk_flags_set(pc, PCF_FORCE_SPACE);
                      }
                   }
                }
@@ -1792,12 +1846,14 @@ void space_text(void)
          }
 
          int min_sp;
-         int av = do_space(pc, next, min_sp, false);
+         argval_t av = do_space(pc, next, min_sp, false);
          if (pc->flags & PCF_FORCE_SPACE)
          {
+            int av_int = av;
             LOG_FMT(LSPACE, " <force between '%s' and '%s'>",
-                    pc->str.c_str(), next->str.c_str());
-            av |= AV_ADD;
+                    pc->text(), next->text());
+            av_int |= AV_ADD;
+            av = (argval_t) av_int;
          }
          min_sp = max(1, min_sp);
          switch (av)
@@ -1825,12 +1881,15 @@ void space_text(void)
             /* the symbols will be back-to-back "a+3" */
             break;
 
-         default:
+         case AV_IGNORE:
             /* Keep the same relative spacing, if possible */
             if ((next->orig_col >= pc->orig_col_end) && (pc->orig_col_end != 0))
             {
                column += next->orig_col - pc->orig_col_end;
             }
+            break;
+
+         case AV_NOT_DEFINED:
             break;
          }
 
@@ -1875,11 +1934,20 @@ void space_text(void)
                  (av == AV_ADD) ? "ADD" :
                  (av == AV_REMOVE) ? "REMOVE" : "FORCE",
                  column - prev_column, next->column);
+         if (restoreValues)    // guy 2015-09-22
+         {
+            restore_options_for_QT();
+         }
       }
 
       pc = next;
+      if (QT_SIGNAL_SLOT_found)
+      {
+         // flag the chunk for a second processing
+         chunk_flags_set(pc, PCF_IN_QT_MACRO);
+      }
    }
-}
+} // space_text
 
 
 /**
@@ -1941,7 +2009,7 @@ void space_text_balance_nested_parens(void)
 
       first = next;
    }
-}
+} // space_text_balance_nested_parens
 
 
 /**
@@ -2021,10 +2089,13 @@ int space_col_align(chunk_t *first, chunk_t *second)
          coldiff++;
       }
       break;
+
+   case AV_NOT_DEFINED:
+      break;
    }
    LOG_FMT(LSPACE, " => %d\n", coldiff);
    return(coldiff);
-}
+} // space_col_align
 
 
 void space_add_after(chunk_t *pc, int count)
@@ -2075,4 +2146,4 @@ void space_add_after(chunk_t *pc, int count)
    sp.orig_line   = pc->orig_line;
 
    chunk_add_after(&sp, pc);
-}
+} // space_add_after
