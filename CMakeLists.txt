@@ -25,15 +25,26 @@ if(NOT WIN32)
     INSTALL_COMMAND "echo" "Skipping install step of external project"
   )
 
+  # invoke autogen.sh
+  ExternalProject_Add_Step(uncrustify autogen
+    COMMAND "${uncrustify_source_dir}/autogen.sh"
+    COMMENT "Invoke autogen"
+    DEPENDERS configure
+    ALWAYS 1
+    WORKING_DIRECTORY "${uncrustify_source_dir}"
+  )
+
   # always copy the necessary source files of uncrustify to the build directory
   # since the upstream build scripts can't handle symlinked folders correctly
   set(copy_commands "")
   file(GLOB_RECURSE source_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/autogen.sh"
     "${CMAKE_CURRENT_SOURCE_DIR}/configure"
+    "${CMAKE_CURRENT_SOURCE_DIR}/configure.ac"
     "${CMAKE_CURRENT_SOURCE_DIR}/etc/*.cfg"
     "${CMAKE_CURRENT_SOURCE_DIR}/install-sh"
     "${CMAKE_CURRENT_SOURCE_DIR}/make_token_names.sh"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Makefile.in"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Makefile.am"
     "${CMAKE_CURRENT_SOURCE_DIR}/man/uncrustify.1.in"
     "${CMAKE_CURRENT_SOURCE_DIR}/missing"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*"
@@ -47,8 +58,8 @@ if(NOT WIN32)
           "${uncrustify_source_dir}/${source_file}")
   endforeach()
   ExternalProject_Add_Step(uncrustify copy_source
-    # it must happen before the configure step
-    DEPENDERS configure
+    # it must happen before the autogen step
+    DEPENDERS autogen
     COMMENT "Copy source files to '${uncrustify_source_dir}'"
     # it must happen every time to ensure that changes propagate
     # even if that retriggers configure everytime
