@@ -3,6 +3,8 @@
  * Manages the table of keywords.
  *
  * @author  Ben Gardner
+ * @author  Guy Maurel since version 0.62 for uncrustify4Qt
+ *          October 2015, 2016
  * @license GPL v2+
  */
 #include "uncrustify_types.h"
@@ -44,22 +46,40 @@ static const chunk_tag_t keywords[] =
    { "@try",             CT_TRY,          LANG_OC | LANG_CPP | LANG_C                                                 },
    { "NS_ENUM",          CT_ENUM,         LANG_OC                                                                     },
    { "NS_OPTIONS",       CT_ENUM,         LANG_OC                                                                     },
+   { "Q_EMIT",           CT_Q_EMIT,       LANG_CPP                                                                    }, // guy 2015-10-16
+   { "Q_FOREACH",        CT_FOR,          LANG_CPP                                                                    }, // guy 2015-09-23
+   { "Q_FOREVER",        CT_Q_FOREVER,    LANG_CPP                                                                    }, // guy 2015-10-18
+   { "Q_GADGET",         CT_Q_GADGET,     LANG_CPP                                                                    }, // guy 2016-05-04
+   { "Q_OBJECT",         CT_Q_OBJECT,     LANG_CPP                                                                    }, // guy 2015-10-16
    { "_Bool",            CT_TYPE,         LANG_CPP                                                                    },
    { "_Complex",         CT_TYPE,         LANG_CPP                                                                    },
    { "_Imaginary",       CT_TYPE,         LANG_CPP                                                                    },
+   { "__DI__",           CT_DI,           LANG_C | LANG_CPP                                                           }, // guy 2016-03-11
+   { "__HI__",           CT_HI,           LANG_C | LANG_CPP                                                           }, // guy 2016-03-11
+   { "__QI__",           CT_QI,           LANG_C | LANG_CPP                                                           }, // guy 2016-03-11
+   { "__SI__",           CT_SI,           LANG_C | LANG_CPP                                                           }, // guy 2016-03-11
+   { "__asm__",          CT_ASM,          LANG_C | LANG_CPP                                                           },
    { "__attribute__",    CT_ATTRIBUTE,    LANG_C | LANG_CPP                                                           },
    { "__block",          CT_QUALIFIER,    LANG_OC                                                                     },
+   { "__cdecl",          CT_CDECL,        LANG_C | LANG_CPP                                                           }, // guy 2016-01-31
+   { "__clrcall",        CT_CLRCALL,      LANG_C | LANG_CPP                                                           }, // guy 2016-01-31
    { "__const__",        CT_QUALIFIER,    LANG_C | LANG_CPP                                                           },
    { "__except",         CT_CATCH,        LANG_C | LANG_CPP                                                           },
+   { "__fastcall",       CT_FASTCALL,     LANG_C | LANG_CPP                                                           }, // guy 2016-01-31
    { "__finally",        CT_FINALLY,      LANG_C | LANG_CPP                                                           },
    { "__inline__",       CT_QUALIFIER,    LANG_C | LANG_CPP                                                           },
+   { "__nothrow__",      CT_NOTHROW,      LANG_C | LANG_CPP                                                           }, // guy 2016-03-11
    { "__restrict",       CT_QUALIFIER,    LANG_C | LANG_CPP                                                           },
    { "__signed__",       CT_TYPE,         LANG_C | LANG_CPP                                                           },
+   { "__stdcall",        CT_STDCALL,      LANG_C | LANG_CPP                                                           }, // guy 2015-11-19
+   { "__thiscall",       CT_THISCALL,     LANG_C | LANG_CPP                                                           }, // guy 2016-01-31
    { "__thread",         CT_QUALIFIER,    LANG_C | LANG_CPP                                                           },
    { "__traits",         CT_QUALIFIER,    LANG_D                                                                      },
    { "__try",            CT_TRY,          LANG_C | LANG_CPP                                                           },
    { "__typeof__",       CT_SIZEOF,       LANG_C | LANG_CPP                                                           },
+   { "__vectorcall",     CT_VECTORCALL,   LANG_C | LANG_CPP                                                           }, // guy 2016-01-31
    { "__volatile__",     CT_QUALIFIER,    LANG_C | LANG_CPP                                                           },
+   { "__word__",         CT_WORD_,        LANG_C | LANG_CPP                                                           }, // guy 2016-03-11
    { "abstract",         CT_QUALIFIER,    LANG_CS | LANG_D | LANG_JAVA | LANG_VALA | LANG_ECMA                        },
    { "add",              CT_GETSET,       LANG_CS                                                                     },
    { "alias",            CT_QUALIFIER,    LANG_D                                                                      },
@@ -72,7 +92,7 @@ static const chunk_tag_t keywords[] =
    { "assert",           CT_ASSERT,       LANG_JAVA                                                                   },
    { "assert",           CT_FUNCTION,     LANG_D | LANG_PAWN                                                          }, // PAWN
    { "assert",           CT_PP_ASSERT,    LANG_PAWN | FLAG_PP                                                         }, // PAWN
-   { "auto",             CT_QUALIFIER,    LANG_C | LANG_CPP | LANG_D                                                  },
+   { "auto",             CT_AUTO,         LANG_C | LANG_CPP                                                           },
    { "base",             CT_BASE,         LANG_CS | LANG_VALA                                                         },
    { "bit",              CT_TYPE,         LANG_D                                                                      },
    { "bitand",           CT_ARITH,        LANG_C | LANG_CPP                                                           },
@@ -138,6 +158,7 @@ static const chunk_tag_t keywords[] =
    { "flags",            CT_TYPE,         LANG_VALA                                                                   },
    { "float",            CT_TYPE,         LANG_ALLC                                                                   },
    { "for",              CT_FOR,          LANG_ALL                                                                    }, // PAWN
+   { "for_each",         CT_FOR,          LANG_CPP                                                                    },
    { "foreach",          CT_FOR,          LANG_CS | LANG_D | LANG_VALA                                                },
    { "foreach_reverse",  CT_FOR,          LANG_D                                                                      },
    { "forward",          CT_FORWARD,      LANG_PAWN                                                                   }, // PAWN
@@ -294,12 +315,11 @@ void keywords_are_sorted(void)
    {
       if (kw_compare(&keywords[idx - 1], &keywords[idx]) > 0)
       {
-         LOG_FMT(LERR, "%s: bad sort order at idx %d, words '%s' and '%s'\n",
+         fprintf(stderr, "%s: bad sort order at idx %d, words '%s' and '%s'\n",
                  __func__, idx - 1, keywords[idx - 1].tag, keywords[idx].tag);
          exit(EXIT_FAILURE);
       }
    }
-   return;
 }
 
 
@@ -357,9 +377,9 @@ static const chunk_tag_t *kw_static_match(const chunk_tag_t *tag)
         iter++)
    {
       //fprintf(stderr, " check:%s", iter->tag);
-      pp_iter = (iter->lang_flags & FLAG_PP) != 0;
+      pp_iter = (iter->lang_flags & FLAG_PP);
       if ((strcmp(iter->tag, tag->tag) == 0) &&
-          ((cpd.lang_flags & iter->lang_flags) != 0) &&
+          (cpd.lang_flags & iter->lang_flags) &&
           (in_pp == pp_iter))
       {
          //fprintf(stderr, " match:%s", iter->tag);
@@ -462,7 +482,7 @@ int load_keyword_file(const char *filename)
 
    fclose(pf);
    return(SUCCESS);
-}
+} // load_keyword_file
 
 
 void print_keywords(FILE *pfile)
@@ -556,5 +576,5 @@ pattern_class get_token_pattern_class(c_token_t tok)
 
    default:
       return(PATCLS_NONE);
-   }
-}
+   } // switch
+}    // get_token_pattern_class

@@ -25,15 +25,26 @@ if(NOT WIN32)
     INSTALL_COMMAND "echo" "Skipping install step of external project"
   )
 
+  # invoke autogen.sh
+  ExternalProject_Add_Step(uncrustify autogen
+    COMMAND "${uncrustify_source_dir}/autogen.sh"
+    COMMENT "Invoke autogen"
+    DEPENDERS configure
+    ALWAYS 1
+    WORKING_DIRECTORY "${uncrustify_source_dir}"
+  )
+
   # always copy the necessary source files of uncrustify to the build directory
   # since the upstream build scripts can't handle symlinked folders correctly
   set(copy_commands "")
   file(GLOB_RECURSE source_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/autogen.sh"
     "${CMAKE_CURRENT_SOURCE_DIR}/configure"
+    "${CMAKE_CURRENT_SOURCE_DIR}/configure.ac"
     "${CMAKE_CURRENT_SOURCE_DIR}/etc/*.cfg"
     "${CMAKE_CURRENT_SOURCE_DIR}/install-sh"
     "${CMAKE_CURRENT_SOURCE_DIR}/make_token_names.sh"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Makefile.in"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Makefile.am"
     "${CMAKE_CURRENT_SOURCE_DIR}/man/uncrustify.1.in"
     "${CMAKE_CURRENT_SOURCE_DIR}/missing"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*"
@@ -47,8 +58,8 @@ if(NOT WIN32)
           "${uncrustify_source_dir}/${source_file}")
   endforeach()
   ExternalProject_Add_Step(uncrustify copy_source
-    # it must happen before the configure step
-    DEPENDERS configure
+    # it must happen before the autogen step
+    DEPENDERS autogen
     COMMENT "Copy source files to '${uncrustify_source_dir}'"
     # it must happen every time to ensure that changes propagate
     # even if that retriggers configure everytime
@@ -60,6 +71,40 @@ if(NOT WIN32)
     PROGRAMS "${uncrustify_source_dir}/src/uncrustify"
     DESTINATION bin
   )
+
+  include(CTest)
+
+  if(BUILD_TESTING)
+    # always copy the necessary source files of uncrustify to the build directory
+    # since the upstream build scripts can't handle symlinked folders correctly
+    set(copy_commands "")
+    file(GLOB_RECURSE source_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/run_tests.sh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/*"
+    )
+    foreach(source_file ${source_files})
+      # copy every file only when changed which will avoid recompilation if nothing changed
+      list (APPEND copy_commands
+        COMMAND
+          ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/${source_file}"
+            "${uncrustify_source_dir}/${source_file}")
+    endforeach()
+    ExternalProject_Add_Step(uncrustify copy_tests
+      # it must happen before the autogen step
+      DEPENDERS autogen
+      COMMENT "Copy test files to '${uncrustify_source_dir}'"
+      # it must happen every time to ensure that changes propagate
+      # even if that retriggers configure everytime
+      ALWAYS 1
+      ${copy_commands}
+    )
+
+    add_test(
+      NAME uncrustify
+      COMMAND "${uncrustify_source_dir}/tests/run_tests.py"
+      WORKING_DIRECTORY "${uncrustify_source_dir}/tests")
+  endif()
 
 else()
   set(build_type "${CMAKE_BUILD_TYPE}")
