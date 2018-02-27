@@ -140,6 +140,9 @@ static chunk_t *chunk_search_typelevel(chunk_t *cur, c_token_t type, scope_e sco
 static chunk_t *chunk_get_ncnlnp(chunk_t *cur, const scope_e scope = scope_e::ALL, const direction_e dir = direction_e::FORWARD);
 
 
+static chunk_t *chunk_get_ncnlnpnd(chunk_t *cur, const scope_e scope = scope_e::ALL, const direction_e dir = direction_e::FORWARD);
+
+
 /**
  * @brief searches a chunk that holds a specific string
  *
@@ -220,6 +223,30 @@ chunk_t *chunk_search_next_cat(chunk_t *pc, const c_token_t cat)
 }
 
 
+bool are_chunks_in_same_line(chunk_t *start, chunk_t *end)
+{
+   chunk_t *tmp;
+
+   if (start != nullptr)
+   {
+      tmp = chunk_get_next(start);
+   }
+   else
+   {
+      return(false);
+   }
+   while (tmp != nullptr && tmp != end)
+   {
+      if (tmp->type == CT_NEWLINE)
+      {
+         return(false);
+      }
+      tmp = chunk_get_next(tmp);
+   }
+   return(true);
+}
+
+
 static chunk_t *chunk_search_type(chunk_t *cur, const c_token_t type,
                                   const scope_e scope, const direction_e dir)
 {
@@ -251,24 +278,9 @@ static chunk_t *chunk_search_typelevel(chunk_t *cur, c_token_t type, scope_e sco
    do                                  // loop over the chunk list
    {
       pc = search_function(pc, scope); // in either direction while
-#if DEBUG
-      if (pc != nullptr)
-      {
-         if (pc->type == CT_NEWLINE)
-         {
-            LOG_FMT(LCHUNK, "%s(%d): orig_line is %zu, orig_col is %zu, NEWLINE\n",
-                    __func__, __LINE__, pc->orig_line, pc->orig_col);
-         }
-         else
-         {
-            LOG_FMT(LCHUNK, "%s(%d): orig_line is %zu, orig_col is %zu, pc->text() '%s', type is %s\n",
-                    __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(), get_token_name(pc->type));
-         }
-      }
-#endif
-   } while (  pc != nullptr        // the end of the list was not reached yet
+   } while (  pc != nullptr            // the end of the list was not reached yet
            && (is_expected_type_and_level(pc, type, level) == false));
-   return(pc);                     // the latest chunk is the searched one
+   return(pc);                         // the latest chunk is the searched one
 }
 
 
@@ -390,9 +402,24 @@ chunk_t *chunk_dup(const chunk_t *pc_in)
 
 static void chunk_log_msg(chunk_t *chunk, const log_sev_t log, const char *str)
 {
-   LOG_FMT(log, "%s %zu:%zu '%s' [%s]",
-           str, chunk->orig_line, chunk->orig_col, chunk->text(),
-           get_token_name(chunk->type));
+   LOG_FMT(log, "%s orig_line is %zu, orig_col is %zu, ",
+           str, chunk->orig_line, chunk->orig_col);
+   if (chunk->type == CT_NEWLINE)
+   {
+      LOG_FMT(log, "<Newline>,");
+   }
+   else if (chunk->type == CT_VBRACE_OPEN)
+   {
+      LOG_FMT(log, "<VBRACE_OPEN>,");
+   }
+   else if (chunk->type == CT_VBRACE_CLOSE)
+   {
+      LOG_FMT(log, "<VBRACE_CLOSE>,");
+   }
+   else
+   {
+      LOG_FMT(log, "text() '%s', type is %s,", chunk->text(), get_token_name(chunk->type));
+   }
 }
 
 
@@ -421,7 +448,7 @@ static void chunk_log(chunk_t *pc, const char *text)
       {
          chunk_log_msg(prev, log, " @ after");
       }
-      LOG_FMT(log, " stage=%d", (int)cpd.unc_stage);
+      LOG_FMT(log, " stage is %u", static_cast<unsigned int>(cpd.unc_stage));
       log_func_stack_inline(log);
    }
 }
@@ -441,7 +468,7 @@ chunk_t *chunk_add_before(const chunk_t *pc_in, chunk_t *ref)
 
 void chunk_del(chunk_t *pc)
 {
-   chunk_log(pc, "chunk_del");
+   chunk_log(pc, "chunk_del:");
    g_cl.Pop(pc);
    delete pc;
 }
@@ -499,6 +526,12 @@ chunk_t *chunk_get_next_ncnlnp(chunk_t *cur, scope_e scope)
 chunk_t *chunk_get_prev_ncnlnp(chunk_t *cur, scope_e scope)
 {
    return(chunk_get_ncnlnp(cur, scope, direction_e::BACKWARD));
+}
+
+
+chunk_t *chunk_get_prev_ncnlnpnd(chunk_t *cur, scope_e scope)
+{
+   return(chunk_get_ncnlnpnd(cur, scope, direction_e::BACKWARD));
 }
 
 
@@ -607,7 +640,7 @@ bool chunk_is_last_on_line(chunk_t &pc)  //TODO: pc should be const here
 
    // if the next chunk is a newline then pc is the last chunk on its line
    const auto *next = chunk_get_next(&pc);
-   if (next != nullptr && next->type == CT_NEWLINE)
+   if (chunk_is_token(next, CT_NEWLINE))
    {
       return(true);
    }
@@ -705,13 +738,13 @@ chunk_t *chunk_get_prev_nvb(chunk_t *cur, const scope_e scope)
 
 void set_chunk_type_real(chunk_t *pc, c_token_t tt)
 {
-   set_chunk_real(pc, tt, LSETTYP, "set_chunk_type");
+   set_chunk_real(pc, tt, LSETTYP);
 }
 
 
 void set_chunk_parent_real(chunk_t *pc, c_token_t pt)
 {
-   set_chunk_real(pc, pt, LSETPAR, "set_chunk_parent");
+   set_chunk_real(pc, pt, LSETPAR);
 }
 
 
@@ -723,10 +756,12 @@ void chunk_flags_set_real(chunk_t *pc, UINT64 clr_bits, UINT64 set_bits)
       UINT64 nflags = (pc->flags & ~clr_bits) | set_bits;
       if (pc->flags != nflags)
       {
-         LOG_FMT(LSETFLG, "set_chunk_flags(%d): %016" PRIx64 "^%016" PRIx64 "=%016" PRIx64 " %zu:%zu '%s' %s:%s",
-                 __LINE__, pc->flags, pc->flags ^ nflags, nflags,
+         LOG_FMT(LSETFLG, "%s(%d): %016" PRIx64 "^%016" PRIx64 "=%016" PRIx64 " orig_line is %zu, orig_col is %zu, text() '%s', type is %s, ",
+                 __func__, __LINE__, pc->flags, pc->flags ^ nflags, nflags,
                  pc->orig_line, pc->orig_col, pc->text(),
-                 get_token_name(pc->type), get_token_name(pc->parent_type));
+                 get_token_name(pc->type));
+         LOG_FMT(LSETFLG, "parent_type is %s",
+                 get_token_name(pc->parent_type));
          log_func_stack_inline(LSETFLG);
          pc->flags = nflags;
       }
@@ -734,7 +769,7 @@ void chunk_flags_set_real(chunk_t *pc, UINT64 clr_bits, UINT64 set_bits)
 }
 
 
-void set_chunk_real(chunk_t *pc, c_token_t token, log_sev_t what, const char *str)
+void set_chunk_real(chunk_t *pc, c_token_t token, log_sev_t what)
 {
    LOG_FUNC_ENTRY();
 
@@ -763,14 +798,14 @@ void set_chunk_real(chunk_t *pc, c_token_t token, log_sev_t what, const char *st
    if (pc != nullptr && *where != token)
    {
       LOG_FMT(what, "%s(%d): orig_line is %zu, orig_col is %zu, pc->text() '%s'\n",
-              str, __LINE__, pc->orig_line, pc->orig_col, pc->text());
+              __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text());
       LOG_FMT(what, "   pc->type is %s, pc->parent_type is %s => *type is %s, *parent_type is %s",
               get_token_name(pc->type), get_token_name(pc->parent_type),
               get_token_name(*type), get_token_name(*parent_type));
       log_func_stack_inline(what);
       *where = token;
    }
-}
+} // set_chunk_real
 
 
 static chunk_t *chunk_get_ncnlnp(chunk_t *cur, const scope_e scope, const direction_e dir)
@@ -780,6 +815,22 @@ static chunk_t *chunk_get_ncnlnp(chunk_t *cur, const scope_e scope, const direct
    pc = (chunk_is_preproc(pc) == true) ?
         chunk_search(pc, chunk_is_comment_or_newline_in_preproc, scope, dir, false) :
         chunk_search(pc, chunk_is_comment_newline_or_preproc, scope, dir, false);
+   return(pc);
+}
+
+
+static chunk_t *chunk_get_ncnlnpnd(chunk_t *cur, const scope_e scope, const direction_e dir)
+{
+   search_t search_function = select_search_fct(dir);
+   chunk_t  *pc             = cur;
+
+   do                                   // loop over the chunk list
+   {
+      pc = search_function(pc, scope);  // in either direction while
+   } while (  pc != nullptr             // the end of the list was not reached yet
+           && !chunk_is_comment_or_newline(pc)
+           && !chunk_is_preproc(pc)
+           && (pc->type == CT_DC_MEMBER));
    return(pc);
 }
 
@@ -798,7 +849,74 @@ static chunk_t *chunk_add(const chunk_t *pc_in, chunk_t *ref, const direction_e 
       {
          (pos == direction_e::FORWARD) ? g_cl.AddHead(pc) : g_cl.AddTail(pc);
       }
-      chunk_log(pc, "chunk_add");
+      chunk_log(pc, "chunk_add:");
    }
    return(pc);
+}
+
+
+chunk_t *chunk_get_next_ssq(chunk_t *cur)
+{
+   while (cur->type == CT_TSQUARE || cur->type == CT_SQUARE_OPEN)
+   {
+      if (cur->type == CT_SQUARE_OPEN)
+      {
+         cur = chunk_skip_to_match(cur);
+      }
+      cur = chunk_get_next_ncnl(cur);
+   }
+   return(cur);
+}
+
+
+chunk_t *chunk_get_prev_ssq(chunk_t *cur)
+{
+   while (cur->type == CT_TSQUARE || cur->type == CT_SQUARE_CLOSE)
+   {
+      if (cur->type == CT_SQUARE_CLOSE)
+      {
+         cur = chunk_skip_to_match_rev(cur);
+      }
+      cur = chunk_get_prev_ncnl(cur);
+   }
+   return(cur);
+}
+
+
+//! skip to the final word/type in a :: chain
+static chunk_t *chunk_skip_dc_member(chunk_t *start, scope_e scope, direction_e dir)
+{
+   LOG_FUNC_ENTRY();
+   if (start == nullptr)
+   {
+      return(nullptr);
+   }
+
+   const auto step_fcn = (dir == direction_e::FORWARD)
+                         ? chunk_get_next_ncnl : chunk_get_prev_ncnl;
+
+   chunk_t *pc   = start;
+   chunk_t *next = (pc->type == CT_DC_MEMBER) ? pc : step_fcn(pc, scope);
+   while (chunk_is_token(next, CT_DC_MEMBER))
+   {
+      pc = step_fcn(next, scope);
+      if (pc == nullptr)
+      {
+         return(nullptr);
+      }
+      next = step_fcn(pc, scope);
+   }
+   return(pc);
+}
+
+
+chunk_t *chunk_skip_dc_member(chunk_t *start, scope_e scope)
+{
+   return(chunk_skip_dc_member(start, scope, direction_e::FORWARD));
+}
+
+
+chunk_t *chunk_skip_dc_member_rev(chunk_t *start, scope_e scope)
+{
+   return(chunk_skip_dc_member(start, scope, direction_e::BACKWARD));
 }

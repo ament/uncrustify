@@ -29,6 +29,11 @@
 #include "unc_ctype.h"
 #include "uncrustify.h"
 
+#include <algorithm>
+
+
+using namespace std;
+
 
 static void log_rule2(size_t line, const char *rule, chunk_t *first, chunk_t *second, bool complete);
 
@@ -44,6 +49,17 @@ static void log_rule2(size_t line, const char *rule, chunk_t *first, chunk_t *se
  */
 static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool complete);
 
+/**
+ * Ensure to force the space between the \a first and the \a second chunks
+ * if the PCF_FORCE_SPACE flag is set in the \a first.
+ *
+ * @param first   The first chunk
+ * @param second  The second chunk
+ * @param av      Av from the do_space()
+ *
+ * @return AV_IGNORE, AV_ADD, AV_REMOVE or AV_FORCE
+ */
+static argval_t ensure_force_space(chunk_t *first, chunk_t *second, argval_t av);
 
 //! type that stores two chunks between those no space shall occur
 struct no_space_table_t
@@ -109,11 +125,12 @@ static void log_rule2(size_t line, const char *rule, chunk_t *first, chunk_t *se
    LOG_FUNC_ENTRY();
    if (second->type != CT_NEWLINE)
    {
-      LOG_FMT(LSPACE, "%s(%d): Spacing: first->orig_line is %zu, first->text() is '%s', [%s/%s] <===>\n",
-              __func__, __LINE__, first->orig_line, first->text(),
+      LOG_FMT(LSPACE, "%s(%d): Spacing: first->orig_line is %zu, first->orig_col is %zu, first->text() is '%s', [%s/%s] <===>\n",
+              __func__, __LINE__, first->orig_line, first->orig_col, first->text(),
               get_token_name(first->type), get_token_name(first->parent_type));
-      LOG_FMT(LSPACE, "   second->text() '%s', [%s/%s] : rule %s[line %zu]%s",
-              second->text(), get_token_name(second->type), get_token_name(second->parent_type),
+      LOG_FMT(LSPACE, "   second->orig_line is %zu, second->orig_col is %zu, second->text() '%s', [%s/%s] : rule %s[line %zu]%s",
+              second->orig_line, second->orig_col, second->text(),
+              get_token_name(second->type), get_token_name(second->parent_type),
               rule, line,
               complete ? "\n" : "");
    }
@@ -167,12 +184,24 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       return(AV_REMOVE);
    }
 
+   if (first->type == CT_DECLSPEC)  // Issue 1289
+   {
+      log_rule("Remove");
+      return(AV_REMOVE);
+   }
+   if (first->type == CT_PAREN_CLOSE && first->parent_type == CT_DECLSPEC)
+   {
+      log_rule("Ignore");
+      return(AV_IGNORE);
+   }
    if (second->type == CT_NEWLINE || second->type == CT_VBRACE_OPEN)
    {
       log_rule("REMOVE");
       return(AV_REMOVE);
    }
-   if (first->type == CT_VBRACE_OPEN && second->type != CT_NL_CONT)
+   if (  first->type == CT_VBRACE_OPEN
+      && second->type != CT_NL_CONT
+      && second->type != CT_SEMICOLON) // # Issue 1158
    {
       log_rule("FORCE");
       return(AV_FORCE);
@@ -503,16 +532,17 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
        */
       if (  first->type == CT_TYPE
          && first->prev != nullptr
-         && first->prev->type == CT_FRIEND)
+         && (first->prev->type == CT_FRIEND && first->next->type != CT_DC_MEMBER))
       {
          log_rule("FORCE");
          return(AV_FORCE);
       }
 
-      if (  first->type == CT_WORD
-         || first->type == CT_TYPE
-         || first->type == CT_PAREN_CLOSE
-         || CharTable::IsKw1(first->str[0]))
+      if (  (  first->type == CT_WORD
+            || first->type == CT_TYPE
+            || first->type == CT_PAREN_CLOSE
+            || CharTable::IsKw1(first->str[0]))
+         && (strcmp(first->text(), "void") != 0)) // Issue 1249
       {
          log_rule("sp_before_dc");
          return(cpd.settings[UO_sp_before_dc].a);
@@ -534,6 +564,13 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          log_rule("sp_after_mdatype_commas");
          return(cpd.settings[UO_sp_after_mdatype_commas].a);
       }
+      // Fix for issue #1243
+      // Don't add extra space after comma immediately followed by Angle close
+      if (second->type == CT_ANGLE_CLOSE)
+      {
+         return(AV_IGNORE);
+      }
+
       log_rule("sp_after_comma");
       return(cpd.settings[UO_sp_after_comma].a);
    }
@@ -582,6 +619,13 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          log_rule("FORCE");
          return(AV_FORCE);
       }
+      // U0_sp_before_ellipsis = AV_IGNORE returning AV_ADD which is causing issue 1291.
+      // To fix issue 1291
+      //if (first->type == CT_WORD)
+      //{
+      //   log_rule("IGNORE");
+      //   return(AV_IGNORE);
+      //}
    }
    if (first->type == CT_ELLIPSIS && CharTable::IsKw1(second->str[0]))
    {
@@ -604,6 +648,15 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    {
       log_rule("REMOVE");
       return(AV_REMOVE);
+   }
+
+   if (  (cpd.lang_flags & LANG_OC)
+      && first->type == CT_CATCH
+      && second->type == CT_SPAREN_OPEN
+      && (cpd.settings[UO_sp_oc_catch_paren].a != AV_IGNORE))
+   {
+      log_rule("sp_oc_catch_paren");
+      return(cpd.settings[UO_sp_oc_catch_paren].a);
    }
 
    if (  first->type == CT_CATCH
@@ -749,6 +802,11 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       }
    }
 
+   if (first->type == CT_OC_AVAILABLE_VALUE || second->type == CT_OC_AVAILABLE_VALUE)
+   {
+      log_rule("IGNORE");
+      return(AV_IGNORE);
+   }
    if (second->type == CT_OC_BLOCK_CARET)
    {
       log_rule("sp_before_oc_block_caret");
@@ -761,13 +819,40 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    }
    if (second->type == CT_OC_MSG_FUNC)
    {
+      if (  (cpd.settings[UO_sp_after_oc_msg_receiver].a == AV_REMOVE)
+         && (  (first->type != CT_SQUARE_CLOSE)
+            && (first->type != CT_FPAREN_CLOSE)
+            && (first->type != CT_PAREN_CLOSE)))
+      {
+         return(AV_FORCE);
+      }
+
       log_rule("sp_after_oc_msg_receiver");
       return(cpd.settings[UO_sp_after_oc_msg_receiver].a);
    }
 
-   // "a [x]" vs "a[x]"
-   if (second->type == CT_SQUARE_OPEN && second->parent_type != CT_OC_MSG)
+   // c++17 structured bindings e.g., "auto [x, y, z]" vs a[x, y, z]" or "auto const [x, y, z]" vs "auto const[x, y, z]"
+   if (  cpd.lang_flags & LANG_CPP
+      && (  first->type == CT_BYREF
+         || first->type == CT_QUALIFIER
+         || first->type == CT_TYPE)
+      && second->type == CT_SQUARE_OPEN
+      && second->parent_type != CT_OC_MSG
+      && second->parent_type != CT_CS_SQ_STMT)
    {
+      log_rule("UO_sp_cpp_before_struct_binding");
+      return(cpd.settings[UO_sp_cpp_before_struct_binding].a);
+   }
+
+   // "a [x]" vs "a[x]"
+   if (second->type == CT_SQUARE_OPEN && (second->parent_type != CT_OC_MSG && second->parent_type != CT_CS_SQ_STMT))
+   //if (second->type == CT_SQUARE_OPEN && (second->parent_type != CT_OC_MSG) && first->type != CT_BRACE_OPEN)
+   {
+      if (((second->flags & PCF_IN_SPAREN) != 0) && (first->type == CT_IN))
+      {
+         return(AV_FORCE);
+      }
+
       log_rule("sp_before_square");
       return(cpd.settings[UO_sp_before_square].a);
    }
@@ -791,7 +876,18 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    if (first->type == CT_ANGLE_OPEN || second->type == CT_ANGLE_CLOSE)
    {
       log_rule("sp_inside_angle");
-      return(cpd.settings[UO_sp_inside_angle].a);
+
+      argval_t op = cpd.settings[UO_sp_inside_angle].a;
+
+      // special: if we're not supporting digraphs, then we shouldn't create them!
+      if (  (op == AV_REMOVE)
+         && !cpd.settings[UO_enable_digraphs].b
+         && (first->type == CT_ANGLE_OPEN) && (second->type == CT_DC_MEMBER))
+      {
+         op = AV_IGNORE;
+      }
+
+      return(op);
    }
    if (second->type == CT_ANGLE_OPEN)
    {
@@ -801,8 +897,11 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          log_rule("sp_template_angle");
          return(cpd.settings[UO_sp_template_angle].a);
       }
-      log_rule("sp_before_angle");
-      return(cpd.settings[UO_sp_before_angle].a);
+      if (first->type != CT_QUALIFIER)
+      {
+         log_rule("sp_before_angle");
+         return(cpd.settings[UO_sp_before_angle].a);
+      }
    }
    if (first->type == CT_ANGLE_CLOSE)
    {
@@ -817,7 +916,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       if (second->type == CT_FPAREN_OPEN || second->type == CT_PAREN_OPEN)
       {
          chunk_t *next = chunk_get_next_ncnl(second);
-         if (next && next->type == CT_FPAREN_CLOSE)
+         if (chunk_is_token(next, CT_FPAREN_CLOSE))
          {
             log_rule("sp_angle_paren_empty");
             return(cpd.settings[UO_sp_angle_paren_empty].a);
@@ -831,8 +930,14 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          log_rule("sp_before_dc");
          return(cpd.settings[UO_sp_before_dc].a);
       }
-      if (second->type != CT_BYREF && second->type != CT_PTR_TYPE)
+      if (second->type != CT_BYREF && second->type != CT_PTR_TYPE && second->type != CT_BRACE_OPEN && second->type != CT_PAREN_CLOSE)
       {
+         if (  second->type == CT_CLASS_COLON
+            && cpd.settings[UO_sp_angle_colon].a != AV_IGNORE)
+         {
+            log_rule("sp_angle_colon");
+            return(cpd.settings[UO_sp_angle_colon].a);
+         }
          log_rule("sp_after_angle");
          return(cpd.settings[UO_sp_after_angle].a);
       }
@@ -847,7 +952,8 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       return(cpd.settings[UO_sp_after_byref_func].a);
    }
 
-   if (first->type == CT_BYREF && CharTable::IsKw1(second->str[0]))
+   if (  first->type == CT_BYREF
+      && (CharTable::IsKw1(second->str[0]) || second->type == CT_PAREN_OPEN))
    {
       log_rule("sp_after_byref");
       return(cpd.settings[UO_sp_after_byref].a);
@@ -893,6 +999,12 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          return(cpd.settings[UO_sp_after_sparen].a);
       }
    }
+   if (  first->type == CT_VBRACE_OPEN
+      && second->type == CT_SEMICOLON) // Issue # 1158
+   {
+      log_rule("sp_before_semi");
+      return(cpd.settings[UO_sp_before_semi].a);
+   }
 
    if (  second->type == CT_FPAREN_OPEN
       && first->parent_type == CT_OPERATOR
@@ -902,7 +1014,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          && second->type == CT_FPAREN_OPEN)
       {
          chunk_t *next = chunk_get_next_ncnl(second);
-         if (next && next->type == CT_FPAREN_CLOSE)
+         if (chunk_is_token(next, CT_FPAREN_CLOSE))
          {
             log_rule("sp_after_operator_sym_empty");
             return(cpd.settings[UO_sp_after_operator_sym_empty].a);
@@ -914,13 +1026,16 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    }
 
    // spaces between function and open paren
-   if (first->type == CT_FUNC_CALL || first->type == CT_FUNC_CTOR_VAR)
+   if (  first->type == CT_FUNC_CALL
+      || first->type == CT_FUNC_CTOR_VAR
+      || first->type == CT_CNG_HASINC
+      || first->type == CT_CNG_HASINCN)
    {
       if (  (cpd.settings[UO_sp_func_call_paren_empty].a != AV_IGNORE)
          && second->type == CT_FPAREN_OPEN)
       {
          chunk_t *next = chunk_get_next_ncnl(second);
-         if (next && next->type == CT_FPAREN_CLOSE)
+         if (chunk_is_token(next, CT_FPAREN_CLOSE))
          {
             log_rule("sp_func_call_paren_empty");
             return(cpd.settings[UO_sp_func_call_paren_empty].a);
@@ -945,7 +1060,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          && second->type == CT_FPAREN_OPEN)
       {
          chunk_t *next = chunk_get_next_ncnl(second);
-         if (next && next->type == CT_FPAREN_CLOSE)
+         if (chunk_is_token(next, CT_FPAREN_CLOSE))
          {
             log_rule("sp_func_def_paren_empty");
             return(cpd.settings[UO_sp_func_def_paren_empty].a);
@@ -1005,7 +1120,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          && second->type == CT_FPAREN_OPEN)
       {
          chunk_t *next = chunk_get_next_ncnl(second);
-         if (next && next->type == CT_FPAREN_CLOSE)
+         if (chunk_is_token(next, CT_FPAREN_CLOSE))
          {
             log_rule("sp_func_proto_paren_empty");
             return(cpd.settings[UO_sp_func_proto_paren_empty].a);
@@ -1020,7 +1135,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          && second->type == CT_FPAREN_OPEN)
       {
          chunk_t *next = chunk_get_next_ncnl(second);
-         if (next && next->type == CT_FPAREN_CLOSE)
+         if (chunk_is_token(next, CT_FPAREN_CLOSE))
          {
             log_rule("sp_func_class_paren_empty");
             return(cpd.settings[UO_sp_func_class_paren_empty].a);
@@ -1041,7 +1156,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       return(cpd.settings[UO_sp_inside_braces_empty].a);
    }
 
-   if (second->type == CT_BRACE_OPEN && second->parent_type == CT_TYPE)
+   if (second->type == CT_BRACE_OPEN && second->parent_type == CT_BRACED_INIT_LIST)
    {
       // 'int{9}' vs 'int {9}'
       return(cpd.settings[UO_sp_type_brace_init_lst].a);
@@ -1056,10 +1171,23 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       }
       if (second->parent_type == CT_STRUCT || second->parent_type == CT_UNION)
       {
+         // Fix for issue #1240  adding space in struct initializers
+         chunk_t *tmp = chunk_get_prev_ncnl(chunk_skip_to_match_rev(second));
+         if (tmp != nullptr && tmp->type == CT_ASSIGN)
+         {
+            return(AV_IGNORE);
+         }
          log_rule("sp_inside_braces_struct");
          return(cpd.settings[UO_sp_inside_braces_struct].a);
       }
-      if (second->parent_type == CT_TYPE)
+      else if (  second->parent_type == CT_OC_AT
+              && cpd.settings[UO_sp_inside_braces_oc_dict].a != AV_IGNORE)
+      {
+         log_rule("sp_inside_braces_oc_dict");
+         return(cpd.settings[UO_sp_inside_braces_oc_dict].a);
+      }
+
+      if (second->parent_type == CT_BRACED_INIT_LIST)
       {
          if (cpd.settings[UO_sp_before_type_brace_init_lst_close].a != AV_IGNORE)
          {
@@ -1144,6 +1272,18 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          log_rule("sp_fparen_dbrace");
          return(cpd.settings[UO_sp_fparen_dbrace].a);
       }
+      // To fix issue #1234
+      // check for initializers and add space or ignore based on the option.
+      if (first->parent_type == CT_FUNC_CALL)
+      {
+         chunk_t *tmp = chunk_get_prev_type(first, first->parent_type, first->level);
+         tmp = chunk_get_prev_ncnl(tmp);
+         if (chunk_is_token(tmp, CT_NEW))
+         {
+            log_rule("sp_fparen_brace_initializer");
+            return(cpd.settings[UO_sp_fparen_brace_initializer].a);
+         }
+      }
       log_rule("sp_fparen_brace");
       return(cpd.settings[UO_sp_fparen_brace].a);
    }
@@ -1164,6 +1304,15 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    {
       log_rule("FORCE");
       return(AV_FORCE);
+   }
+
+   if (  (cpd.lang_flags & LANG_OC)
+      && first->type == CT_CATCH
+      && second->type == CT_BRACE_OPEN
+      && (cpd.settings[UO_sp_oc_catch_brace].a != AV_IGNORE))
+   {
+      log_rule("sp_oc_catch_brace");
+      return(cpd.settings[UO_sp_oc_catch_brace].a);
    }
 
    if (first->type == CT_CATCH && second->type == CT_BRACE_OPEN)
@@ -1229,6 +1378,17 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       // Arith after a cast comes first
       if (second->type == CT_ARITH || second->type == CT_CARET)
       {
+         if (cpd.settings[UO_sp_arith_additive].a != AV_IGNORE)
+         {
+            auto arith_char = (first->type == CT_ARITH || first->type == CT_CARET)
+                              ? first->str[0] : second->str[0];
+            if (arith_char == '+' || arith_char == '-')
+            {
+               log_rule("sp_arith_additive");
+               return(cpd.settings[UO_sp_arith_additive].a);
+            }
+         }
+
          log_rule("sp_arith");
          return(cpd.settings[UO_sp_arith].a);
       }
@@ -1267,6 +1427,11 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    if (  (chunk_is_str(first, "(", 1) && chunk_is_str(second, "(", 1))
       || (chunk_is_str(first, ")", 1) && chunk_is_str(second, ")", 1)))
    {
+      if (second->parent_type == CT_FUNC_CALL_USER)
+      {
+         log_rule("sp_func_call_user_paren_paren");
+         return(cpd.settings[UO_sp_func_call_user_paren_paren].a);
+      }
       log_rule("sp_paren_paren");
       return(cpd.settings[UO_sp_paren_paren].a);
    }
@@ -1274,6 +1439,13 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    // "foo(...)" vs "foo( ... )"
    if (first->type == CT_FPAREN_OPEN || second->type == CT_FPAREN_CLOSE)
    {
+      if (  (first->parent_type == CT_FUNC_CALL_USER)
+         || (  (second->parent_type == CT_FUNC_CALL_USER)
+            && ((first->type == CT_WORD) || (first->type == CT_SQUARE_CLOSE))))
+      {
+         log_rule("sp_func_call_user_inside_fparen");
+         return(cpd.settings[UO_sp_func_call_user_inside_fparen].a);
+      }
       if (first->type == CT_FPAREN_OPEN && second->type == CT_FPAREN_CLOSE)
       {
          log_rule("sp_inside_fparens");
@@ -1391,9 +1563,17 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       return(cpd.settings[UO_sp_inside_paren].a);
    }
 
-   // "[3]" vs "[ 3 ]"
+   // "[3]" vs "[ 3 ]" or for objective-c "@[@3]" vs "@[ @3 ]"
    if (first->type == CT_SQUARE_OPEN || second->type == CT_SQUARE_CLOSE)
    {
+      if (  cpd.lang_flags & LANG_OC
+         && (  (first->parent_type == CT_OC_AT && first->type == CT_SQUARE_OPEN)
+            || (second->parent_type == CT_OC_AT && second->type == CT_SQUARE_CLOSE))
+         && (cpd.settings[UO_sp_inside_square_oc_array].a != AV_IGNORE))
+      {
+         log_rule("sp_inside_square_oc_array");
+         return(cpd.settings[UO_sp_inside_square_oc_array].a);
+      }
       log_rule("sp_inside_square");
       return(cpd.settings[UO_sp_inside_square].a);
    }
@@ -1422,17 +1602,46 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       return(cpd.settings[UO_sp_inside_sparen].a);
    }
 
-   if (  (cpd.settings[UO_sp_after_class_colon].a != AV_IGNORE)
-      && first->type == CT_CLASS_COLON)
+   if (first->type == CT_CLASS_COLON)
    {
-      log_rule("sp_after_class_colon");
-      return(cpd.settings[UO_sp_after_class_colon].a);
+      if (  first->parent_type == CT_OC_CLASS
+         && (  !chunk_get_prev_type(first, CT_OC_INTF, first->level, scope_e::ALL)
+            && !chunk_get_prev_type(first, CT_OC_IMPL, first->level, scope_e::ALL)))
+      {
+         if (cpd.settings[UO_sp_after_oc_colon].a != AV_IGNORE)
+         {
+            log_rule("sp_after_oc_colon");
+            return(cpd.settings[UO_sp_after_oc_colon].a);
+         }
+      }
+
+      if (cpd.settings[UO_sp_after_class_colon].a != AV_IGNORE)
+      {
+         log_rule("sp_after_class_colon");
+         return(cpd.settings[UO_sp_after_class_colon].a);
+      }
    }
-   if (  (cpd.settings[UO_sp_before_class_colon].a != AV_IGNORE)
-      && second->type == CT_CLASS_COLON)
+   if (second->type == CT_CLASS_COLON)
    {
-      log_rule("sp_before_class_colon");
-      return(cpd.settings[UO_sp_before_class_colon].a);
+      if (  second->parent_type == CT_OC_CLASS
+         && (  !chunk_get_prev_type(second, CT_OC_INTF, second->level, scope_e::ALL)
+            && !chunk_get_prev_type(second, CT_OC_IMPL, second->level, scope_e::ALL)))
+      {
+         if (second->parent_type == CT_OC_CLASS && !chunk_get_prev_type(second, CT_OC_INTF, second->level, scope_e::ALL))
+         {
+            if (cpd.settings[UO_sp_before_oc_colon].a != AV_IGNORE)
+            {
+               log_rule("sp_before_oc_colon");
+               return(cpd.settings[UO_sp_before_oc_colon].a);
+            }
+         }
+      }
+
+      if (cpd.settings[UO_sp_before_class_colon].a != AV_IGNORE)
+      {
+         log_rule("sp_before_class_colon");
+         return(cpd.settings[UO_sp_before_class_colon].a);
+      }
    }
 
    if (  (cpd.settings[UO_sp_after_constr_colon].a != AV_IGNORE)
@@ -1479,6 +1688,17 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       || second->type == CT_ARITH
       || second->type == CT_CARET)
    {
+      if (cpd.settings[UO_sp_arith_additive].a != AV_IGNORE)
+      {
+         auto arith_char = (first->type == CT_ARITH || first->type == CT_CARET)
+                           ? first->str[0] : second->str[0];
+         if (arith_char == '+' || arith_char == '-')
+         {
+            log_rule("sp_arith_additive");
+            return(cpd.settings[UO_sp_arith_additive].a);
+         }
+      }
+
       log_rule("sp_arith");
       return(cpd.settings[UO_sp_arith].a);
    }
@@ -1535,7 +1755,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
    if (first->type == CT_PTR_TYPE && CharTable::IsKw1(second->str[0]))
    {
       chunk_t *prev = chunk_get_prev(first);
-      if (prev != nullptr && prev->type == CT_IN)
+      if (chunk_is_token(prev, CT_IN))
       {
          log_rule("sp_deref");
          return(cpd.settings[UO_sp_deref].a);
@@ -1557,6 +1777,11 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
 
    if (second->type == CT_PTR_TYPE && first->type != CT_IN)
    {
+      if ((cpd.lang_flags & LANG_CS) && chunk_is_nullable(second))
+      {
+         min_sp = 0;
+         return(AV_REMOVE);
+      }
       if (cpd.settings[UO_sp_before_ptr_star_func].a != AV_IGNORE)
       {
          // Find the next non-'*' chunk
@@ -1564,11 +1789,12 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          do
          {
             next = chunk_get_next(next);
-         } while (next != nullptr && next->type == CT_PTR_TYPE);
+         } while (chunk_is_token(next, CT_PTR_TYPE));
 
          if (  next != nullptr
             && (next->type == CT_FUNC_DEF || next->type == CT_FUNC_PROTO))
          {
+            log_rule("sp_before_ptr_star_func");
             return(cpd.settings[UO_sp_before_ptr_star_func].a);
          }
       }
@@ -1576,7 +1802,7 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       if (cpd.settings[UO_sp_before_unnamed_ptr_star].a != AV_IGNORE)
       {
          chunk_t *next = chunk_get_next_nc(second);
-         while (next != nullptr && next->type == CT_PTR_TYPE)
+         while (chunk_is_token(next, CT_PTR_TYPE))
          {
             next = chunk_get_next_nc(next);
          }
@@ -1625,6 +1851,14 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
          return(cpd.settings[UO_sp_brace_else].a);
       }
 
+      if (  (cpd.lang_flags & LANG_OC)
+         && second->type == CT_CATCH
+         && (cpd.settings[UO_sp_oc_brace_catch].a != AV_IGNORE))
+      {
+         log_rule("sp_oc_brace_catch");
+         return(cpd.settings[UO_sp_oc_brace_catch].a);
+      }
+
       if (second->type == CT_CATCH)
       {
          log_rule("sp_brace_catch");
@@ -1647,10 +1881,22 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       }
       if (first->parent_type == CT_STRUCT || first->parent_type == CT_UNION)
       {
+         // Fix for issue #1240  adding space in struct initializers
+         chunk_t *tmp = chunk_get_prev_ncnl(first);
+         if (tmp != nullptr && tmp->type == CT_ASSIGN)
+         {
+            return(AV_IGNORE);
+         }
          log_rule("sp_inside_braces_struct");
          return(cpd.settings[UO_sp_inside_braces_struct].a);
       }
-      if (first->parent_type == CT_TYPE)
+      else if (  first->parent_type == CT_OC_AT
+              && cpd.settings[UO_sp_inside_braces_oc_dict].a != AV_IGNORE)
+      {
+         log_rule("sp_inside_braces_oc_dict");
+         return(cpd.settings[UO_sp_inside_braces_oc_dict].a);
+      }
+      if (first->parent_type == CT_BRACED_INIT_LIST)
       {
          if (cpd.settings[UO_sp_after_type_brace_init_lst_open].a != AV_IGNORE)
          {
@@ -1850,6 +2096,26 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       return(cpd.settings[UO_sp_extern_paren].a);
    }
 
+   if (  second->type == CT_TYPE
+      && (  (first->type == CT_STRING && first->parent_type == CT_EXTERN)
+         || (first->type == CT_FPAREN_CLOSE && first->parent_type == CT_ATTRIBUTE)))
+   {
+      log_rule("FORCE");
+      return(AV_FORCE);  /* TODO: make this configurable? */
+   }
+
+   if (first->parent_type == CT_TYPE_CAST)
+   {
+      if (first->flags & PCF_IN_OC_MSG)
+      {
+         log_rule("FORCE");
+         return(AV_FORCE);
+      }
+
+      log_rule("sp_after_cast");
+      return(cpd.settings[UO_sp_after_cast].a);
+   }
+
    // this table lists out all combos where a space should NOT be present
    // CT_UNKNOWN is a wildcard.
    for (auto it : no_space_table)
@@ -1875,18 +2141,38 @@ static argval_t do_space(chunk_t *first, chunk_t *second, int &min_sp, bool comp
       return(AV_REMOVE);
    }
 
-#ifdef DEBUG
    // these lines are only useful for debugging uncrustify itself
-   LOG_FMT(LSPACE, "\n\n%s(%d): WARNING: unrecognize do_space:\n",
-           __func__, __LINE__);
-   LOG_FMT(LSPACE, "   first->orig_line  is %zu, first->orig_col  is %zu, first->text()  '%s', first->type is  %s\n",
-           first->orig_line, first->orig_col, first->text(), get_token_name(first->type));
-   LOG_FMT(LSPACE, "   second->orig_line is %zu, second->orig_col is %zu, second->text() '%s', second->type is %s\n",
-           second->orig_line, second->orig_col, second->text(), get_token_name(second->type));
-#endif
+   D_LOG_FMT(LSPACE, "\n\n%s(%d): WARNING: unrecognize do_space:\n",
+             __func__, __LINE__);
+   D_LOG_FMT(LSPACE, "   first->orig_line  is %zu, first->orig_col  is %zu, first->text()  '%s', first->type is  %s\n",
+             first->orig_line, first->orig_col, first->text(), get_token_name(first->type));
+   D_LOG_FMT(LSPACE, "   second->orig_line is %zu, second->orig_col is %zu, second->text() '%s', second->type is %s\n",
+             second->orig_line, second->orig_col, second->text(), get_token_name(second->type));
+
    log_rule("ADD as default value");
    return(AV_ADD);
 } // do_space
+
+
+static argval_t ensure_force_space(chunk_t *first, chunk_t *second, argval_t av)
+{
+   if (first->flags & PCF_FORCE_SPACE)
+   {
+      int av_int = av;
+      LOG_FMT(LSPACE, " <force between '%s' and '%s'>",
+              first->text(), second->text());
+      av_int |= AV_ADD;
+      return(static_cast<argval_t>(av_int));
+   }
+
+   return(av);
+}
+
+
+static argval_t do_space_ensured(chunk_t *first, chunk_t *second, int &min_sp, bool complete = true)
+{
+   return(ensure_force_space(first, second, do_space(first, second, min_sp, complete)));
+}
 
 
 void space_text(void)
@@ -1906,12 +2192,12 @@ void space_text(void)
    {
       if (pc->type == CT_NEWLINE)
       {
-         LOG_FMT(LSPACE, "%s(%d): orig_col is %zu, orig_col is %zu, NEWLINE\n",
-                 __func__, __LINE__, pc->orig_line, pc->orig_col);
+         LOG_FMT(LSPACE, "%s(%d): orig_line is %zu, orig_col is %zu, <Newline>, nl is %zu\n",
+                 __func__, __LINE__, pc->orig_line, pc->orig_col, pc->nl_count);
       }
       else
       {
-         LOG_FMT(LSPACE, "%s(%d): orig_col is %zu, orig_col is %zu, '%s' type is %s\n",
+         LOG_FMT(LSPACE, "%s(%d): orig_line is %zu, orig_col is %zu, '%s' type is %s\n",
                  __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(), get_token_name(pc->type));
       }
       if (  (cpd.settings[UO_use_options_overriding_for_qt_macros].b)
@@ -2064,15 +2350,7 @@ void space_text(void)
          int min_sp;
          LOG_FMT(LSPACE, "%s(%d): orig_line is %zu, orig_col is %zu, pc-text() '%s', type is %s\n",
                  __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(), get_token_name(pc->type));
-         argval_t av = do_space(pc, next, min_sp, false);
-         if (pc->flags & PCF_FORCE_SPACE)
-         {
-            int av_int = av;
-            LOG_FMT(LSPACE, " <force between '%s' and '%s'>",
-                    pc->text(), next->text());
-            av_int |= AV_ADD;
-            av      = static_cast<argval_t>(av_int);
-         }
+         argval_t av = do_space_ensured(pc, next, min_sp, false);
          min_sp = max(1, min_sp);
          switch (av)
          {
@@ -2237,7 +2515,7 @@ size_t space_needed(chunk_t *first, chunk_t *second)
    LOG_FMT(LSPACE, "%s(%d)\n", __func__, __LINE__);
 
    int min_sp;
-   switch (do_space(first, second, min_sp))
+   switch (do_space_ensured(first, second, min_sp))
    {
    case AV_ADD:
    case AV_FORCE:
@@ -2267,27 +2545,18 @@ size_t space_col_align(chunk_t *first, chunk_t *second)
    log_func_stack_inline(LSPACE);
 
    int      min_sp;
-   argval_t av = do_space(first, second, min_sp);
+   argval_t av = do_space_ensured(first, second, min_sp);
 
-   LOG_FMT(LSPACE, "%s(%d): av is %d, ", __func__, __LINE__, av);
-#ifdef DEBUG
-   LOG_FMT(LSPACE, "\n");
-#endif
+   LOG_FMT(LSPACE, "%s(%d): av is %s\n", __func__, __LINE__, argval_to_string(av).c_str());
    size_t coldiff;
    if (first->nl_count)
    {
-      LOG_FMT(LSPACE, "   nl_count is %zu, orig_col_end is %zu", first->nl_count, first->orig_col_end);
-#ifdef DEBUG
-      LOG_FMT(LSPACE, "\n");
-#endif
+      LOG_FMT(LSPACE, "   nl_count is %zu, orig_col_end is %zu\n", first->nl_count, first->orig_col_end);
       coldiff = first->orig_col_end - 1;
    }
    else
    {
-      LOG_FMT(LSPACE, "   len is %zu", first->len());
-#ifdef DEBUG
-      LOG_FMT(LSPACE, "\n");
-#endif
+      LOG_FMT(LSPACE, "   len is %zu\n", first->len());
       coldiff = first->len();
    }
 

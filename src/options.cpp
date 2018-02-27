@@ -24,6 +24,10 @@
 #include <cerrno>
 #include "unc_ctype.h"
 
+
+using namespace std;
+
+
 static const char *DOC_TEXT_END = R"___(
 # Meaning of the settings:
 #   Ignore - do not do any changes
@@ -76,7 +80,8 @@ static const char *DOC_TEXT_END = R"___(
 #       `macro-open  BEGIN_MESSAGE_MAP`
 #       `macro-close END_MESSAGE_MAP`
 #
-#)___";
+#
+)___";
 
 
 map<uncrustify_options, option_map_value> option_name_map;
@@ -162,7 +167,7 @@ static void unc_add_option(const char *name, uncrustify_options id, argtype_e ty
       fprintf(stderr,
               "   Number in the options.cpp file = %d\n"
               "   Number in the options.h   file = %d\n"
-              "   for the group '%s'\n", id, checkOptionNumber, name);
+              "   for the option '%s'\n", id, checkOptionNumber, name);
       log_flush(true);
       exit(EX_SOFTWARE);
    }
@@ -314,6 +319,8 @@ void register_options(void)
    unc_add_option("sp_arith", UO_sp_arith, AT_IARF,
                   "Add or remove space around arithmetic operator '+', '-', '/', '*', etc\n"
                   "also '>>>' '<<' '>>' '%' '|'.");
+   unc_add_option("sp_arith_additive", UO_sp_arith_additive, AT_IARF,
+                  "Add or remove space around arithmetic operator '+' and '-'. Overrides sp_arith");
    unc_add_option("sp_assign", UO_sp_assign, AT_IARF,
                   "Add or remove space around assignment operator '=', '+=', etc.");
    unc_add_option("sp_cpp_lambda_assign", UO_sp_cpp_lambda_assign, AT_IARF,
@@ -395,6 +402,8 @@ void register_options(void)
                   "Add or remove space before '<>'.");
    unc_add_option("sp_inside_angle", UO_sp_inside_angle, AT_IARF,
                   "Add or remove space inside '<' and '>'.");
+   unc_add_option("sp_angle_colon", UO_sp_angle_colon, AT_IARF,
+                  "Add or remove space between '<>' and ':'.");
    unc_add_option("sp_after_angle", UO_sp_after_angle, AT_IARF,
                   "Add or remove space after '<>'.");
    unc_add_option("sp_angle_paren", UO_sp_angle_paren, AT_IARF,
@@ -404,7 +413,7 @@ void register_options(void)
    unc_add_option("sp_angle_word", UO_sp_angle_word, AT_IARF,
                   "Add or remove space between '<>' and a word as in 'List<byte> m;' or 'template <typename T> static ...'.");
    unc_add_option("sp_angle_shift", UO_sp_angle_shift, AT_IARF,
-                  "Add or remove space between '>' and '>' in '>>' (template stuff C++/C# only). Default=Add.");
+                  "Add or remove space between '>' and '>' in '>>' (template stuff). Default=Add.");
    unc_add_option("sp_permit_cpp11_shift", UO_sp_permit_cpp11_shift, AT_BOOL,
                   "Permit removal of the space between '>>' in 'foo<bar<int> >' (C++11 only). Default=False.\n"
                   "sp_angle_shift cannot remove the space without this option.");
@@ -442,8 +451,13 @@ void register_options(void)
                   "Add or remove space before '[' (except '[]').");
    unc_add_option("sp_before_squares", UO_sp_before_squares, AT_IARF,
                   "Add or remove space before '[]'.");
+   unc_add_option("sp_cpp_before_struct_binding", UO_sp_cpp_before_struct_binding, AT_IARF,
+                  "Add or remove space before structured bindings. Only for C++17.");
    unc_add_option("sp_inside_square", UO_sp_inside_square, AT_IARF,
                   "Add or remove space inside a non-empty '[' and ']'.");
+   unc_add_option("sp_inside_square_oc_array", UO_sp_inside_square_oc_array, AT_IARF,
+                  "Add or remove space inside a non-empty OC boxed array '@[' and ']'.\n"
+                  "If set to ignore, sp_inside_square is used.");
    unc_add_option("sp_after_comma", UO_sp_after_comma, AT_IARF,
                   "Add or remove space after ',', 'a,b' vs 'a, b'.");
    unc_add_option("sp_before_comma", UO_sp_before_comma, AT_IARF,
@@ -473,9 +487,7 @@ void register_options(void)
    unc_add_option("sp_after_operator_sym", UO_sp_after_operator_sym, AT_IARF,
                   "Add or remove space between the operator symbol and the open paren, as in 'operator ++('.");
    unc_add_option("sp_after_operator_sym_empty", UO_sp_after_operator_sym_empty, AT_IARF,
-                  "Add or remove space between the operator symbol and the open paren when the operator\n"
-                  "has no arguments, as in 'operator *()'.\n"
-                  "Have precedence of sp_after_operator_sym.");
+                  "Overrides sp_after_operator_sym when the operator has no arguments, as in 'operator *()'.");
    unc_add_option("sp_after_cast", UO_sp_after_cast, AT_IARF,
                   "Add or remove space after C/D cast, i.e. 'cast(int)a' vs 'cast(int) a' or '(int)a' vs '(int) a'.");
    unc_add_option("sp_inside_paren_cast", UO_sp_inside_paren_cast, AT_IARF,
@@ -490,6 +502,8 @@ void register_options(void)
                   "Add or remove space inside enum '{' and '}'.");
    unc_add_option("sp_inside_braces_struct", UO_sp_inside_braces_struct, AT_IARF,
                   "Add or remove space inside struct/union '{' and '}'.");
+   unc_add_option("sp_inside_braces_oc_dict", UO_sp_inside_braces_oc_dict, AT_IARF,
+                  "Add or remove space inside OC boxed dictionary @'{' and '}'");
    unc_add_option("sp_after_type_brace_init_lst_open", UO_sp_after_type_brace_init_lst_open, AT_IARF,
                   "Add or remove space after open brace in an unnamed temporary direct-list-initialization.");
    unc_add_option("sp_before_type_brace_init_lst_close", UO_sp_before_type_brace_init_lst_close, AT_IARF,
@@ -525,6 +539,8 @@ void register_options(void)
                   "Add or remove space between ']' and '(' when part of a function call.");
    unc_add_option("sp_fparen_brace", UO_sp_fparen_brace, AT_IARF,
                   "Add or remove space between ')' and '{' of function.");
+   unc_add_option("sp_fparen_brace_initializer", UO_sp_fparen_brace_initializer, AT_IARF,
+                  "Add or remove space between ')' and '{' of function call in object initialization. Overrides sp_fparen_brace.");
    unc_add_option("sp_fparen_dbrace", UO_sp_fparen_dbrace, AT_IARF,
                   "Java: Add or remove space between ')' and '{{' of double brace initializer.");
    unc_add_option("sp_func_call_paren", UO_sp_func_call_paren, AT_IARF,
@@ -534,6 +550,12 @@ void register_options(void)
                   "If set to 'ignore' (the default), sp_func_call_paren is used.");
    unc_add_option("sp_func_call_user_paren", UO_sp_func_call_user_paren, AT_IARF,
                   "Add or remove space between the user function name and '(' on function calls\n"
+                  "You need to set a keyword to be a user function, like this: 'set func_call_user _' in the config file.");
+   unc_add_option("sp_func_call_user_inside_fparen", UO_sp_func_call_user_inside_fparen, AT_IARF,
+                  "Add or remove space inside user function '(' and ')'\n"
+                  "You need to set a keyword to be a user function, like this: 'set func_call_user _' in the config file.");
+   unc_add_option("sp_func_call_user_paren_paren", UO_sp_func_call_user_paren_paren, AT_IARF,
+                  "Add or remove space between nested parens with user functions: '((' vs ') )'"
                   "You need to set a keyword to be a user function, like this: 'set func_call_user _' in the config file.");
    unc_add_option("sp_func_class_paren", UO_sp_func_class_paren, AT_IARF,
                   "Add or remove space between a constructor/destructor and the open paren.");
@@ -552,6 +574,9 @@ void register_options(void)
    unc_add_option("sp_catch_paren", UO_sp_catch_paren, AT_IARF,
                   "Add or remove space between 'catch' and '(' in 'catch (something) { }'\n"
                   "If set to ignore, sp_before_sparen is used.");
+   unc_add_option("sp_oc_catch_paren", UO_sp_oc_catch_paren, AT_IARF,
+                  "Add or remove space between '@catch' and '(' in '@catch (something) { }'\n"
+                  "If set to ignore, sp_catch_paren is used.");
    unc_add_option("sp_version_paren", UO_sp_version_paren, AT_IARF,
                   "Add or remove space between 'version' and '(' in 'version (something) { }' (D language)\n"
                   "If set to ignore, sp_before_sparen is used.");
@@ -574,8 +599,14 @@ void register_options(void)
                   "Add or remove space between '}' and the name of a typedef on the same line.");
    unc_add_option("sp_catch_brace", UO_sp_catch_brace, AT_IARF,
                   "Add or remove space between 'catch' and '{' if on the same line.");
+   unc_add_option("sp_oc_catch_brace", UO_sp_oc_catch_brace, AT_IARF,
+                  "Add or remove space between '@catch' and '{' if on the same line.\n"
+                  "If set to ignore, sp_catch_brace is used.");
    unc_add_option("sp_brace_catch", UO_sp_brace_catch, AT_IARF,
                   "Add or remove space between '}' and 'catch' if on the same line.");
+   unc_add_option("sp_oc_brace_catch", UO_sp_oc_brace_catch, AT_IARF,
+                  "Add or remove space between '}' and '@catch' if on the same line.\n"
+                  "If set to ignore, sp_brace_catch is used.");
    unc_add_option("sp_finally_brace", UO_sp_finally_brace, AT_IARF,
                   "Add or remove space between 'finally' and '{' if on the same line.");
    unc_add_option("sp_brace_finally", UO_sp_brace_finally, AT_IARF,
@@ -702,10 +733,10 @@ void register_options(void)
                   "Controls the spaces inside paren of the new operator: 'new(foo) BAR'.");
    unc_add_option("sp_inside_newop_paren_open", UO_sp_inside_newop_paren_open, AT_IARF,
                   "Controls the space after open paren of the new operator: 'new(foo) BAR'.\n"
-                  "Have precedence of sp_inside_newop_paren.");
+                  "Overrides sp_inside_newop_paren.");
    unc_add_option("sp_inside_newop_paren_close", UO_sp_inside_newop_paren_close, AT_IARF,
                   "Controls the space before close paren of the new operator: 'new(foo) BAR'.\n"
-                  "Have precedence of sp_inside_newop_paren.");
+                  "Overrides sp_inside_newop_paren.");
    unc_add_option("sp_before_tr_emb_cmt", UO_sp_before_tr_emb_cmt, AT_IARF,
                   "Controls the spaces before a trailing or embedded comment.");
    unc_add_option("sp_num_before_tr_emb_cmt", UO_sp_num_before_tr_emb_cmt, AT_UNUM,
@@ -818,6 +849,9 @@ void register_options(void)
    unc_add_option("indent_member", UO_indent_member, AT_UNUM,
                   "The number of spaces to indent a continued '->' or '.'\n"
                   "Usually set to 0, 1, or indent_columns.");
+   unc_add_option("indent_member_single", UO_indent_member_single, AT_BOOL,
+                  "setting to true will indent lines broken at '.' or '->' by a single indent\n"
+                  "UO_indent_member option will not be effective if this is set to true.");
    unc_add_option("indent_sing_line_comments", UO_indent_sing_line_comments, AT_UNUM,
                   "Spaces to indent single line ('//') comments on lines before code.");
    unc_add_option("indent_relative_single_line_comments", UO_indent_relative_single_line_comments, AT_BOOL,
@@ -827,7 +861,7 @@ void register_options(void)
                   "Spaces to indent 'case' from 'switch'\n"
                   "Usually 0 or indent_columns.");
    unc_add_option("indent_switch_pp", UO_indent_switch_pp, AT_BOOL,
-                  "Whether to indent preproccesor statements inside of switch statements.");
+                  "Whether to indent preprocessor statements inside of switch statements.");
    unc_add_option("indent_case_shift", UO_indent_case_shift, AT_UNUM,
                   "Spaces to shift the 'case' line, without affecting any other lines\n"
                   "Usually 0.");
@@ -880,6 +914,9 @@ void register_options(void)
    unc_add_option("indent_align_assign", UO_indent_align_assign, AT_BOOL,
                   "Align continued statements at the '='. Default=True\n"
                   "If False or the '=' is followed by a newline, the next line is indent one tab.");
+   unc_add_option("indent_align_paren", UO_indent_align_paren, AT_BOOL,
+                  "Align continued statements at the '('. Default=True\n"
+                  "If FALSE or the '(' is not followed by a newline, the next line indent is one tab.");
    unc_add_option("indent_oc_block", UO_indent_oc_block, AT_BOOL,
                   "Indent OC blocks at brace level instead of usual rules.");
    unc_add_option("indent_oc_block_msg", UO_indent_oc_block_msg, AT_UNUM,
@@ -901,7 +938,7 @@ void register_options(void)
    unc_add_option("indent_oc_block_msg_from_brace", UO_indent_oc_block_msg_from_brace, AT_BOOL,
                   "If indent_oc_block_msg and this option are on, blocks will be indented from where the brace is.");
    unc_add_option("indent_min_vbrace_open", UO_indent_min_vbrace_open, AT_UNUM,
-                  "When identing after virtual brace open and newline add further spaces to reach this min. indent.");
+                  "When indenting after virtual brace open and newline add further spaces to reach this min. indent.");
    unc_add_option("indent_vbrace_open_on_tabstop", UO_indent_vbrace_open_on_tabstop, AT_BOOL,
                   "True: When identing after virtual brace open and newline add further spaces "
                   "after regular indent to reach next tabstop.");
@@ -919,6 +956,13 @@ void register_options(void)
                   "0: (Default) off\n"
                   "1: When the `if_false` is a continuation, indent it under `if_false`\n"
                   "2: When the `:` is a continuation, indent it under `?`", "", 0, 2);
+   unc_add_option("indent_off_after_return_new", UO_indent_off_after_return_new, AT_BOOL,
+                  "If true, the indentation of the chunks after a `return new` sequence will be set at return indentation column.");
+   unc_add_option("indent_single_after_return", UO_indent_single_after_return, AT_BOOL,
+                  "If true, the tokens after return are indented with regular single indentation."
+                  "By default (false) the indentation is after the return token.");
+   unc_add_option("indent_ignore_asm_block", UO_indent_ignore_asm_block, AT_BOOL,
+                  "If true, ignore indent and align for asm blocks as they have their own indentation.");
 
    unc_begin_group(UG_newline, "Newline adding and removing options");
    unc_add_option("nl_collapse_empty_body", UO_nl_collapse_empty_body, AT_BOOL,
@@ -930,6 +974,8 @@ void register_options(void)
    unc_add_option("nl_enum_leave_one_liners", UO_nl_enum_leave_one_liners, AT_BOOL,
                   "Don't split one-line enums: 'enum foo { BAR = 15 };'");
    unc_add_option("nl_getset_leave_one_liners", UO_nl_getset_leave_one_liners, AT_BOOL,
+                  "Don't split one-line get or set functions.");
+   unc_add_option("nl_cs_property_leave_one_liners", UO_nl_cs_property_leave_one_liners, AT_BOOL,
                   "Don't split one-line get or set functions.");
    unc_add_option("nl_func_leave_one_liners", UO_nl_func_leave_one_liners, AT_BOOL,
                   "Don't split one-line function definitions - 'int foo() { return 0; }'.");
@@ -955,6 +1001,8 @@ void register_options(void)
                   "Add or remove newline between '=' and '{'.");
    unc_add_option("nl_assign_square", UO_nl_assign_square, AT_IARF,
                   "Add or remove newline between '=' and '[' (D only).");
+   unc_add_option("nl_tsquare_brace", UO_nl_tsquare_brace, AT_IARF,
+                  "Add or remove newline between '[]' and '{'.");
    unc_add_option("nl_after_square_assign", UO_nl_after_square_assign, AT_IARF,
                   "Add or remove newline after '= [' (D only). Will also affect the newline before the ']'.");
    unc_add_option("nl_func_var_def_blk", UO_nl_func_var_def_blk, AT_UNUM,
@@ -963,7 +1011,7 @@ void register_options(void)
    unc_add_option("nl_typedef_blk_start", UO_nl_typedef_blk_start, AT_UNUM,
                   "The number of newlines before a block of typedefs\n"
                   "0 = No change (default)\n"
-                  "the option 'nl_after_access_spec' takes preference over 'nl_typedef_blk_start'.");
+                  "is overridden by the option 'nl_after_access_spec'.");
    unc_add_option("nl_typedef_blk_end", UO_nl_typedef_blk_end, AT_UNUM,
                   "The number of newlines after a block of typedefs\n"
                   "0 = No change (default).");
@@ -973,7 +1021,7 @@ void register_options(void)
    unc_add_option("nl_var_def_blk_start", UO_nl_var_def_blk_start, AT_UNUM,
                   "The number of newlines before a block of variable definitions not at the top of a function body\n"
                   "0 = No change (default)\n"
-                  "the option 'nl_after_access_spec' takes preference over 'nl_var_def_blk_start'.");
+                  "is overridden by the option 'nl_after_access_spec'.");
    unc_add_option("nl_var_def_blk_end", UO_nl_var_def_blk_end, AT_UNUM,
                   "The number of newlines after a block of variable definitions not at the top of a function body\n"
                   "0 = No change (default).");
@@ -1022,8 +1070,14 @@ void register_options(void)
                   "Add or remove newline between 'for' and '{'.");
    unc_add_option("nl_catch_brace", UO_nl_catch_brace, AT_IARF,
                   "Add or remove newline between 'catch' and '{'.");
+   unc_add_option("nl_oc_catch_brace", UO_nl_oc_catch_brace, AT_IARF,
+                  "Add or remove newline between '@catch' and '{'.\n"
+                  "If set to ignore, nl_catch_brace is used.");
    unc_add_option("nl_brace_catch", UO_nl_brace_catch, AT_IARF,
                   "Add or remove newline between '}' and 'catch'.");
+   unc_add_option("nl_oc_brace_catch", UO_nl_oc_brace_catch, AT_IARF,
+                  "Add or remove newline between '}' and 'catch'.\n"
+                  "If set to ignore, nl_brace_catch is used.");
    unc_add_option("nl_brace_square", UO_nl_brace_square, AT_IARF,
                   "Add or remove newline between '}' and ']'.");
    unc_add_option("nl_brace_fparen", UO_nl_brace_fparen, AT_IARF,
@@ -1099,6 +1153,8 @@ void register_options(void)
                   "Overrides nl_func_def_paren for functions with no parameters.");
    unc_add_option("nl_func_call_paren", UO_nl_func_call_paren, AT_IARF,
                   "Add or remove newline between a function name and the opening '(' in the call");
+   unc_add_option("nl_func_call_paren_empty", UO_nl_func_call_paren_empty, AT_IARF,
+                  "Overrides nl_func_call_paren for functions with no parameters.");
    unc_add_option("nl_func_decl_start", UO_nl_func_decl_start, AT_IARF,
                   "Add or remove newline after '(' in a function declaration.");
    unc_add_option("nl_func_def_start", UO_nl_func_def_start, AT_IARF,
@@ -1135,6 +1191,8 @@ void register_options(void)
                   "Add or remove newline between '()' in a function declaration.");
    unc_add_option("nl_func_def_empty", UO_nl_func_def_empty, AT_IARF,
                   "Add or remove newline between '()' in a function definition.");
+   unc_add_option("nl_func_call_empty", UO_nl_func_call_empty, AT_IARF,
+                  "Add or remove newline between '()' in a function call.");
    unc_add_option("nl_func_call_start_multi_line", UO_nl_func_call_start_multi_line, AT_BOOL,
                   "Whether to add newline after '(' in a function call if '(' and ')' are in different lines.");
    unc_add_option("nl_func_call_args_multi_line", UO_nl_func_call_args_multi_line, AT_BOOL,
@@ -1183,6 +1241,9 @@ void register_options(void)
                   "Affects enums, unions and structures. If set to ignore, uses nl_after_brace_close.");
    unc_add_option("nl_define_macro", UO_nl_define_macro, AT_BOOL,
                   "Whether to alter newlines in '#define' macros.");
+   unc_add_option("nl_squeeze_paren_close", UO_nl_squeeze_paren_close, AT_BOOL,
+                  "Whether to alter newlines between consecutive paren closes, \n"
+                  "The number of closing paren in a line will depend on respective open paren lines");
    unc_add_option("nl_squeeze_ifdef", UO_nl_squeeze_ifdef, AT_BOOL,
                   "Whether to remove blanks after '#ifxx' and '#elxx', or before '#elxx' and '#endif'. Does not affect top-level #ifdefs.");
    unc_add_option("nl_squeeze_ifdef_top_level", UO_nl_squeeze_ifdef_top_level, AT_BOOL,
@@ -1231,6 +1292,8 @@ void register_options(void)
    unc_add_option("nl_constr_colon", UO_nl_constr_colon, AT_IARF,
                   "Add or remove a newline around a class constructor colon.\n"
                   "Related to nl_constr_init_args, pos_constr_colon and pos_constr_comma.");
+   unc_add_option("nl_namespace_two_to_one_liner", UO_nl_namespace_two_to_one_liner, AT_BOOL,
+                  "If true turns two liner namespace to one liner,else will make then four liners");
    unc_add_option("nl_create_if_one_liner", UO_nl_create_if_one_liner, AT_BOOL,
                   "Change simple unbraced if statements into a one-liner\n"
                   "'if(b)\\n i++;' => 'if(b) i++;'.");
@@ -1240,6 +1303,8 @@ void register_options(void)
    unc_add_option("nl_create_while_one_liner", UO_nl_create_while_one_liner, AT_BOOL,
                   "Change simple unbraced while statements into a one-liner\n"
                   "'while (i<5)\\n foo(i++);' => 'while (i<5) foo(i++);'.");
+   unc_add_option("nl_create_func_def_one_liner", UO_nl_create_func_def_one_liner, AT_BOOL,
+                  "Change simple 4,3,2 liner function def statements into a one-liner\n");
    unc_add_option("nl_split_if_one_liner", UO_nl_split_if_one_liner, AT_BOOL,
                   " Change a one-liner if statement into simple unbraced if\n"
                   "'if(b) i++;' => 'if(b)\\n i++;'.");
@@ -1299,7 +1364,7 @@ void register_options(void)
    unc_add_option("nl_after_access_spec", UO_nl_after_access_spec, AT_UNUM,
                   "The number of newlines after a 'private:', 'public:', 'protected:', 'signals:' or 'slots:' label.\n"
                   "0 = No change.\n"
-                  "the option 'nl_after_access_spec' takes preference over 'nl_typedef_blk_start' and 'nl_var_def_blk_start'.");
+                  "Overrides 'nl_typedef_blk_start' and 'nl_var_def_blk_start'.");
    unc_add_option("nl_comment_func_def", UO_nl_comment_func_def, AT_UNUM,
                   "The number of newlines between a function def and the function comment.\n"
                   "0 = No change.");
@@ -1380,8 +1445,8 @@ void register_options(void)
                   "Whether to use tabs for aligning.");
    unc_add_option("align_on_tabstop", UO_align_on_tabstop, AT_BOOL,
                   "Whether to bump out to the next tab when aligning.");
-   unc_add_option("align_number_left", UO_align_number_left, AT_BOOL,
-                  "Whether to left-align numbers.");
+   unc_add_option("align_number_right", UO_align_number_right, AT_BOOL,
+                  "Whether to right-align numbers.");
    unc_add_option("align_keep_extra_space", UO_align_keep_extra_space, AT_BOOL,
                   "Whether to keep whitespace not required for alignment.");
    unc_add_option("align_func_params", UO_align_func_params, AT_BOOL,
@@ -1776,7 +1841,7 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
       if (strcasecmp(val, "AUTO") != 0)
       {
          fprintf(stderr, "convert_value: %s:%d Expected 'Auto', 'LF', 'CRLF', or 'CR' for %s, got '%s'\n",
-                 cpd.filename, cpd.line_number, entry->name, val);
+                 cpd.filename.c_str(), cpd.line_number, entry->name, val);
          log_flush(true);
          cpd.error_count++;
       }
@@ -1825,7 +1890,7 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
       {
          fprintf(stderr, "convert_value: %s:%d Expected 'Ignore', 'Join', 'Lead', 'Lead_Brake', "
                  "'Lead_Force', 'Trail', 'Trail_Break', 'Trail_Force' for %s, got '%s'\n",
-                 cpd.filename, cpd.line_number, entry->name, val);
+                 cpd.filename.c_str(), cpd.line_number, entry->name, val);
          log_flush(true);
          cpd.error_count++;
       }
@@ -1843,7 +1908,7 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
          if (entry->type == AT_UNUM && (*val == '-'))
          {
             fprintf(stderr, "%s:%d\n  for the option '%s' is a negative value not possible: %s",
-                    cpd.filename, cpd.line_number, entry->name, val);
+                    cpd.filename.c_str(), cpd.line_number, entry->name, val);
             log_flush(true);
             exit(EX_CONFIG);
          }
@@ -1870,7 +1935,7 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
       if (tmp == nullptr)
       {
          fprintf(stderr, "%s:%d\n  for the assignment: unknown option '%s':",
-                 cpd.filename, cpd.line_number, val);
+                 cpd.filename.c_str(), cpd.line_number, val);
          log_flush(true);
          exit(EX_CONFIG);
       }
@@ -1903,13 +1968,13 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
             return;
          }
          fprintf(stderr, "%s:%d\n  for the assignment: option '%s' could not have negative value %ld",
-                 cpd.filename, cpd.line_number, entry->name, tmp_val);
+                 cpd.filename.c_str(), cpd.line_number, entry->name, tmp_val);
          log_flush(true);
          exit(EX_CONFIG);
       }
 
       fprintf(stderr, "%s:%d\n  for the assignment: expected type for %s is %s, got %s\n",
-              cpd.filename, cpd.line_number,
+              cpd.filename.c_str(), cpd.line_number,
               entry->name, get_argtype_name(entry->type), get_argtype_name(tmp->type));
       log_flush(true);
       exit(EX_CONFIG);
@@ -1948,7 +2013,7 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
       }
 
       fprintf(stderr, "convert_value: %s:%d Expected 'True' or 'False' for %s, got '%s'\n",
-              cpd.filename, cpd.line_number, entry->name, val);
+              cpd.filename.c_str(), cpd.line_number, entry->name, val);
       log_flush(true);
       cpd.error_count++;
       dest->b = false;
@@ -1988,7 +2053,8 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
       }
 
       fprintf(stderr, "%s(%d): %s:%d Expected 'True' or 'False' or 'Ignore' for %s, got '%s'\n",
-              __func__, __LINE__, cpd.filename, cpd.line_number, entry->name, val);
+              __func__, __LINE__, cpd.filename.c_str(), cpd.line_number,
+              entry->name, val);
       log_flush(true);
       cpd.error_count++;
       dest->tfi = TFI_FALSE;
@@ -2023,7 +2089,7 @@ static void convert_value(const option_map_value *entry, const char *val, op_val
       return;
    }
    fprintf(stderr, "convert_value: %s:%d Expected 'Add', 'Remove', 'Force', or 'Ignore' for %s, got '%s'\n",
-           cpd.filename, cpd.line_number, entry->name, val);
+           cpd.filename.c_str(), cpd.line_number, entry->name, val);
    log_flush(true);
    cpd.error_count++;
    dest->a = AV_IGNORE;
@@ -2434,6 +2500,7 @@ void set_option_defaults(void)
    cpd.defaults[UO_cmt_multi_first_len_minimum].u                       = 4;
    cpd.defaults[UO_indent_access_spec].n                                = 1;
    cpd.defaults[UO_indent_align_assign].b                               = true;
+   cpd.defaults[UO_indent_align_paren].b                                = true;
    cpd.defaults[UO_indent_columns].u                                    = 8;
    cpd.defaults[UO_indent_cpp_lambda_body].b                            = false;
    cpd.defaults[UO_indent_ctor_init_leading].u                          = 2;
@@ -2551,9 +2618,6 @@ string argtype_to_string(argtype_e argtype)
    case AT_NUM:
       return("number");
 
-   case AT_UNUM:
-      return("unsigned number");
-
    case AT_LINE:
       return("auto/lf/crlf/cr");
 
@@ -2562,6 +2626,9 @@ string argtype_to_string(argtype_e argtype)
 
    case AT_STRING:
       return("string");
+
+   case AT_UNUM:
+      return("unsigned number");
 
    case AT_TFI:
       return("false/true/ignore");
@@ -2587,9 +2654,6 @@ const char *get_argtype_name(argtype_e argtype)
    case AT_NUM:
       return("AT_NUM");
 
-   case AT_UNUM:
-      return("AT_UNUM");
-
    case AT_LINE:
       return("AT_LINE");
 
@@ -2598,6 +2662,9 @@ const char *get_argtype_name(argtype_e argtype)
 
    case AT_STRING:
       return("AT_STRING");
+
+   case AT_UNUM:
+      return("AT_UNUM");
 
    case AT_TFI:
       return("AT_TFI");
@@ -2663,20 +2730,6 @@ string argval_to_string(argval_t argval)
       log_flush(true);
       return("");
    }
-}
-
-
-string number_to_string(int number)
-{
-   char buffer[12]; // 11 + 1 termination char
-
-   sprintf(buffer, "%d", number);
-
-   /*
-    * NOTE: this creates a std:string class from the char array.
-    *       It isn't returning a pointer to stack memory.
-    */
-   return(buffer);
 }
 
 
@@ -2751,10 +2804,10 @@ string op_val_to_string(argtype_e argtype, op_val_t op_val)
       return(argval_to_string(op_val.a));
 
    case AT_NUM:
-      return(number_to_string(op_val.n));
+      return(to_string(op_val.n));
 
    case AT_UNUM:
-      return(number_to_string(op_val.u));
+      return(to_string(op_val.u));
 
    case AT_LINE:
       return(lineends_to_string(op_val.le));

@@ -23,6 +23,9 @@
 #include <cassert>
 
 
+using namespace std;
+
+
 /**
  * Flags everything from the open paren to the close paren.
  *
@@ -47,13 +50,6 @@ static void flag_asm(chunk_t *pc);
 static bool chunk_ends_type(chunk_t *start);
 
 
-/**
- * skip to the final word/type in a :: chain
- * pc is either a word or a ::
- */
-static chunk_t *skip_dc_member(chunk_t *start);
-
-
 //! Skips to the start of the next statement.
 static chunk_t *skip_to_next_statement(chunk_t *pc);
 
@@ -73,11 +69,13 @@ static chunk_t *skip_expression(chunk_t *start);
  */
 static chunk_t *skip_align(chunk_t *start);
 
+
 /**
  * Combines two tokens into {{ and }} if inside parens and nothing is between
  * either pair.
  */
 static void check_double_brace_init(chunk_t *bo1);
+
 
 /**
  * Simply change any STAR to PTR_TYPE and WORD to TYPE
@@ -263,6 +261,13 @@ static chunk_t *process_return(chunk_t *pc);
 
 
 /**
+ * TODO: add doc cmt
+ *
+ */
+static UINT64 mark_where_chunk(chunk_t *pc, c_token_t parent_type, UINT64 flags);
+
+
+/**
  * We're on a 'class' or 'struct'.
  * Scan for CT_FUNCTION with a string that matches pclass->str
  */
@@ -377,6 +382,8 @@ static void handle_oc_message_send(chunk_t *pc);
 //! Process @Property values and re-arrange them if necessary
 static void handle_oc_property_decl(chunk_t *pc);
 
+//! Process @available annotation
+static void handle_oc_available(chunk_t *pc);
 
 /**
  * Process a type that is enclosed in parens in message declarations.
@@ -506,7 +513,7 @@ void make_type(chunk_t *pc)
       {
          set_chunk_type(pc, CT_TYPE);
       }
-      else if (chunk_is_star(pc) || chunk_is_msref(pc))
+      else if (chunk_is_star(pc) || chunk_is_msref(pc) || chunk_is_nullable(pc))
       {
          set_chunk_type(pc, CT_PTR_TYPE);
       }
@@ -547,15 +554,15 @@ static chunk_t *flag_parens(chunk_t *po, UINT64 flags, c_token_t opentype,
    paren_close = chunk_skip_to_match(po, scope_e::PREPROC);
    if (paren_close == nullptr)
    {
-      LOG_FMT(LERR, "flag_parens: no match for [%s] at [%zu:%zu]",
-              po->text(), po->orig_line, po->orig_col);
+      LOG_FMT(LERR, "%s(%d): no match for '%s' at [%zu:%zu]",
+              __func__, __LINE__, po->text(), po->orig_line, po->orig_col);
       log_func_stack_inline(LERR);
       cpd.error_count++;
       return(nullptr);
    }
 
-   LOG_FMT(LFLPAREN, "flag_parens: %zu:%zu [%s] and %zu:%zu [%s] type=%s ptype=%s",
-           po->orig_line, po->orig_col, po->text(),
+   LOG_FMT(LFLPAREN, "%s(%d): %zu:%zu '%s' and %zu:%zu '%s' type is %s, parent_type is %s",
+           __func__, __LINE__, po->orig_line, po->orig_col, po->text(),
            paren_close->orig_line, paren_close->orig_col, paren_close->text(),
            get_token_name(opentype), get_token_name(parenttype));
    //log_func_stack_inline(LSETTYP);
@@ -571,10 +578,6 @@ static chunk_t *flag_parens(chunk_t *po, UINT64 flags, c_token_t opentype,
               pc != nullptr && pc != paren_close;
               pc = chunk_get_next(pc, scope_e::PREPROC))
          {
-            if (pc == nullptr)
-            {
-               return(nullptr);
-            }
             chunk_flags_set(pc, flags);
             if (parent_all)
             {
@@ -607,8 +610,8 @@ chunk_t *set_paren_parent(chunk_t *start, c_token_t parent)
    end = chunk_skip_to_match(start, scope_e::PREPROC);
    if (end != nullptr)
    {
-      LOG_FMT(LFLPAREN, "set_paren_parent: %zu:%zu [%s] and %zu:%zu [%s] type=%s ptype=%s",
-              start->orig_line, start->orig_col, start->text(),
+      LOG_FMT(LFLPAREN, "%s(%d): %zu:%zu '%s' and %zu:%zu '%s' type is %s, parent_type is %s",
+              __func__, __LINE__, start->orig_line, start->orig_col, start->text(),
               end->orig_line, end->orig_col, end->text(),
               get_token_name(start->type), get_token_name(parent));
       log_func_stack_inline(LFLPAREN);
@@ -647,10 +650,6 @@ static void flag_asm(chunk_t *pc)
         tmp != nullptr && tmp != end;
         tmp = chunk_get_next_ncnl(tmp, scope_e::PREPROC))
    {
-      if (tmp == nullptr)
-      {
-         return;
-      }
       if (tmp->type == CT_COLON)
       {
          set_chunk_type(tmp, CT_ASM_COLON);
@@ -695,12 +694,13 @@ static bool chunk_ends_type(chunk_t *start)
    chunk_t *pc       = start;
    bool    ret       = false;
    size_t  cnt       = 0;
+   bool    last_expr = false;
    bool    last_lval = false;
 
    for ( ; pc != nullptr; pc = chunk_get_prev_ncnl(pc))
    {
-      LOG_FMT(LFTYPE, "%s: [%s] %s flags %" PRIx64 " on line %zu, col %zu\n",
-              __func__, get_token_name(pc->type), pc->text(),
+      LOG_FMT(LFTYPE, "%s(%d): type is %s, text() '%s', flags %" PRIx64 " on orig_line %zu, orig_col %zu\n",
+              __func__, __LINE__, get_token_name(pc->type), pc->text(),
               pc->flags, pc->orig_line, pc->orig_col);
 
       if (  pc->type == CT_WORD
@@ -708,9 +708,12 @@ static bool chunk_ends_type(chunk_t *start)
          || pc->type == CT_PTR_TYPE
          || pc->type == CT_STRUCT
          || pc->type == CT_DC_MEMBER
-         || pc->type == CT_QUALIFIER)
+         || pc->type == CT_PP
+         || pc->type == CT_QUALIFIER
+         || ((cpd.lang_flags & LANG_CS) && (pc->type == CT_MEMBER)))
       {
          cnt++;
+         last_expr = (((pc->flags & PCF_EXPR_START) != 0) && ((pc->flags & PCF_IN_FCN_CALL) == 0));
          last_lval = (pc->flags & PCF_LVALUE) != 0;   // forcing value to bool
          continue;
       }
@@ -719,7 +722,14 @@ static bool chunk_ends_type(chunk_t *start)
          || pc->type == CT_TYPEDEF
          || pc->type == CT_BRACE_OPEN
          || pc->type == CT_BRACE_CLOSE
+         || pc->type == CT_VBRACE_CLOSE
+         || pc->type == CT_FPAREN_CLOSE
          || chunk_is_forin(pc)
+         || pc->type == CT_MACRO
+         || pc->type == CT_PP_IF
+         || pc->type == CT_PP_ELSE
+         || pc->type == CT_PP_ENDIF
+         || ((pc->type == CT_COMMA && ((pc->flags & PCF_IN_FCN_CALL) == 0)) && last_expr)
          || (pc->type == CT_SPAREN_OPEN && last_lval))
       {
          ret = cnt > 0;
@@ -733,65 +743,16 @@ static bool chunk_ends_type(chunk_t *start)
       ret = true;
    }
 
-   LOG_FMT(LFTYPE, "%s verdict: %s\n", __func__, ret ? "yes" : "no");
+   LOG_FMT(LFTYPE, "%s(%d): verdict: %s\n", __func__, __LINE__, ret ? "yes" : "no");
 
    return(ret);
 } // chunk_ends_type
-
-
-static chunk_t *skip_dc_member(chunk_t *start)
-{
-   LOG_FUNC_ENTRY();
-   if (!start)
-   {
-      return(nullptr);
-   }
-
-   chunk_t *pc   = start;
-   chunk_t *next = (pc->type == CT_DC_MEMBER) ? pc : chunk_get_next_ncnl(pc);
-   while (next != nullptr && next->type == CT_DC_MEMBER)
-   {
-      pc = chunk_get_next_ncnl(next);
-      if (pc == nullptr)
-      {
-         return(nullptr);
-      }
-      next = chunk_get_next_ncnl(pc);
-   }
-   return(pc);
-}
 
 
 void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
 {
    LOG_FUNC_ENTRY();
    chunk_t *tmp;
-
-   if (pc->type == CT_NEWLINE)
-   {
-      LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, CT_NEWLINE\n",
-              __func__, __LINE__, pc->orig_line, pc->orig_col);
-   }
-   else if (pc->type == CT_VBRACE_OPEN)
-   {
-      LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, CT_VBRACE_OPEN\n",
-              __func__, __LINE__, pc->orig_line, pc->orig_col);
-   }
-   else if (pc->type == CT_VBRACE_CLOSE)
-   {
-      LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, CT_VBRACE_CLOSE\n",
-              __func__, __LINE__, pc->orig_line, pc->orig_col);
-   }
-   else
-   {
-      LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, pc->text() '%s', pc->type is %s\n",
-              __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(), get_token_name(pc->type));
-   }
-   // LOG_FMT(LSYS, " %3d > ['%s' %s] ['%s' %s] ['%s' %s]\n",
-   //         pc->orig_line,
-   //         prev->text(), get_token_name(prev->type),
-   //         pc->text(), get_token_name(pc->type),
-   //         next->text(), get_token_name(next->type));
 
    if (pc->type == CT_OC_AT)
    {
@@ -933,7 +894,7 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
             handle_oc_message_decl(pc);
          }
       }
-      if (pc->flags & PCF_EXPR_START)
+      if (pc->flags & PCF_EXPR_START || pc->flags & PCF_IN_PREPROC)
       {
          if (pc->type == CT_SQUARE_OPEN)
          {
@@ -948,6 +909,10 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
       if (pc->type == CT_OC_PROPERTY)
       {
          handle_oc_property_decl(pc);
+      }
+      if (pc->type == CT_OC_AVAILABLE)
+      {
+         handle_oc_available(pc);
       }
    }
 
@@ -1049,6 +1014,15 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
       }
    }
 
+   if (pc->type == CT_SIZEOF && (cpd.lang_flags & LANG_ALLC))
+   {
+      tmp = chunk_get_next_ncnl(pc);
+      if (chunk_is_paren_open(tmp))
+      {
+         set_paren_parent(tmp, CT_TYPE_CAST);
+      }
+   }
+
    // A [] in C# and D only follows a type
    if (  pc->type == CT_TSQUARE
       && (cpd.lang_flags & (LANG_D | LANG_CS | LANG_VALA)))
@@ -1095,7 +1069,7 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
       if (chunk_is_paren_open(next))
       {
          tmp = flag_parens(next, 0, CT_NONE, CT_EXTERN, true);
-         if (tmp && tmp->type == CT_BRACE_OPEN)
+         if (chunk_is_token(tmp, CT_BRACE_OPEN))
          {
             set_paren_parent(tmp, CT_EXTERN);
          }
@@ -1105,7 +1079,7 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
          // next likely is a string (see tokenize_cleanup.cpp)
          set_chunk_parent(next, CT_EXTERN);
          tmp = chunk_get_next_ncnl(next);
-         if (tmp != nullptr && tmp->type == CT_BRACE_OPEN)
+         if (chunk_is_token(tmp, CT_BRACE_OPEN))
          {
             set_paren_parent(tmp, CT_EXTERN);
          }
@@ -1174,6 +1148,11 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
       {
          set_chunk_type(pc, CT_FUNCTION);
       }
+      else if (pc->type == CT_FIXED)
+      {
+         set_chunk_type(pc, CT_FUNCTION);
+         set_chunk_parent(pc, CT_FIXED);
+      }
       else if (pc->type == CT_TYPE)
       {
          /*
@@ -1187,31 +1166,22 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
           *
           * FIXME: this check can be done better...
           */
+         LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, text() '%s'\n",
+                 __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text());
          tmp = chunk_get_next_type(next, CT_PAREN_CLOSE, next->level);
          if (tmp != nullptr)
          {
-            chunk_t *tmpA = chunk_get_next_type(tmp, CT_ASSIGN, pc->level);
             tmp = chunk_get_next(tmp);
-            if (tmp != nullptr && tmp->type == CT_PAREN_OPEN)
+            if (chunk_is_token(tmp, CT_PAREN_OPEN))
             {
-               if (tmpA != nullptr && tmpA->type == CT_ASSIGN)
-               {
-                  // we have "TYPE(...)(...) =" such as
-                  // Issue #1041
-                  // void (*g_func_table[32])(void) =
-               }
-               else
-               {
-                  // we have "TYPE(...)("
-                  set_chunk_type(pc, CT_FUNCTION);
-               }
+               set_chunk_type(pc, CT_FUNCTION);
             }
             else
             {
                if (pc->parent_type == CT_NONE && ((pc->flags & PCF_IN_TYPEDEF) == 0))
                {
                   tmp = chunk_get_next_ncnl(next);
-                  if (tmp != nullptr && tmp->type == CT_PAREN_CLOSE)
+                  if (chunk_is_token(tmp, CT_PAREN_CLOSE))
                   {
                      // we have TYPE()
                      set_chunk_type(pc, CT_FUNCTION);
@@ -1244,7 +1214,7 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
    }
    else
    {
-      if (  pc->type == CT_FUNCTION
+      if (  (pc->type == CT_FUNCTION || pc->type == CT_FUNC_DEF)
          && (pc->parent_type == CT_OC_BLOCK_EXPR || !is_oc_block(pc)))
       {
          mark_function(pc);
@@ -1381,7 +1351,8 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
       if (  pc->type == CT_PAREN_OPEN
          && (  pc->parent_type == CT_NONE
             || pc->parent_type == CT_OC_MSG
-            || pc->parent_type == CT_OC_BLOCK_EXPR)
+            || pc->parent_type == CT_OC_BLOCK_EXPR
+            || pc->parent_type == CT_CS_SQ_STMT)           // Issue # 1256
          && (  next->type == CT_WORD
             || next->type == CT_TYPE
             || next->type == CT_STRUCT
@@ -1401,33 +1372,46 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
 
    if ((cpd.lang_flags & LANG_CPP) != 0)
    {
-      // check for type initializer list: auto a = ... int{0};
-      if (pc->type == CT_WORD || pc->type == CT_TYPE)
+      // Detect a braced-init-list
+      if (  pc->type == CT_WORD
+         || pc->type == CT_TYPE
+         || pc->type == CT_ASSIGN
+         || pc->type == CT_COMMA
+         || pc->type == CT_ANGLE_CLOSE
+         || pc->type == CT_SQUARE_CLOSE
+         || pc->type == CT_TSQUARE
+         || (  pc->type == CT_BRACE_OPEN
+            && (  pc->parent_type == CT_NONE
+               || pc->parent_type == CT_BRACED_INIT_LIST)))
       {
          auto brace_open = chunk_get_next_ncnl(pc);
-         if (  brace_open != nullptr
-            && brace_open->type == CT_BRACE_OPEN
-            && brace_open->parent_type != CT_STRUCT
-            && brace_open->parent_type != CT_ENUM
-            && brace_open->parent_type != CT_CLASS
-            && brace_open->parent_type != CT_NAMESPACE
-            && brace_open->parent_type != CT_FUNC_DEF     // guard arrow return type
-            && brace_open->parent_type != CT_FUNC_PROTO   // --||--
-            && brace_open->parent_type != CT_CPP_LAMBDA)  // --||--
+         if (  chunk_is_token(brace_open, CT_BRACE_OPEN)
+            && (  brace_open->parent_type == CT_NONE
+               || brace_open->parent_type == CT_ASSIGN
+               || brace_open->parent_type == CT_BRACED_INIT_LIST))
          {
             auto brace_close = chunk_skip_to_match(next);
-            if (brace_close != nullptr && brace_close->type == CT_BRACE_CLOSE)
+            if (chunk_is_token(brace_close, CT_BRACE_CLOSE))
             {
-               pc->type                 = CT_TYPE;
-               brace_close->parent_type = CT_TYPE;
-               brace_open->parent_type  = CT_TYPE;
+               set_chunk_parent(brace_open, CT_BRACED_INIT_LIST);
+               set_chunk_parent(brace_close, CT_BRACED_INIT_LIST);
+
+               // TODO: Change pc->type CT_WORD -> CT_TYPE
+               // for the case CT_ASSIGN (and others).
+
+               // TODO: Move this block to the fix_fcn_call_args function.
+               if (pc->type == CT_WORD && (pc->flags & PCF_IN_FCN_CALL))
+               {
+                  set_chunk_type(pc, CT_TYPE);
+               }
             }
          }
       }
    }
 
    // Check for stuff that can only occur at the start of an expression
-   if (pc->flags & PCF_EXPR_START)
+   if (  (pc->flags & PCF_EXPR_START)
+      || ((prev->flags & PCF_EXPR_START) && pc->parent_type == CT_OC_AT))
    {
       // Change STAR, MINUS, and PLUS in the easy cases
       if (pc->type == CT_STAR)
@@ -1451,6 +1435,10 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
       if (  (cpd.lang_flags & LANG_CPP)
          && pc->type == CT_CARET
          && prev->type == CT_ANGLE_CLOSE)
+      {
+         set_chunk_type(pc, CT_PTR_TYPE);
+      }
+      if ((cpd.lang_flags & LANG_CS) && (pc->type == CT_QUESTION) && (prev->type == CT_ANGLE_CLOSE))
       {
          set_chunk_type(pc, CT_PTR_TYPE);
       }
@@ -1489,7 +1477,7 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
          || pc->type == CT_CLASS
          || pc->type == CT_ENUM))
    {
-      tmp = skip_dc_member(next);
+      tmp = chunk_skip_dc_member(next);
       if (  tmp
          && (tmp->type == CT_TYPE || tmp->type == CT_WORD))
       {
@@ -1498,7 +1486,7 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
 
          tmp = chunk_get_next_ncnl(tmp);
       }
-      if (tmp != nullptr && tmp->type == CT_BRACE_OPEN)
+      if (chunk_is_token(tmp, CT_BRACE_OPEN))
       {
          tmp = chunk_skip_to_match(tmp);
          if (tmp != nullptr)
@@ -1596,6 +1584,23 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
                            && prev->type != CT_SQUARE_CLOSE
                            && prev->type != CT_DC_MEMBER) ? CT_DEREF : CT_ARITH);
          }
+         if (pc->flags & PCF_IN_TYPEDEF)  // Issue #1255/#633
+         {
+            tmp = pc;
+            while (tmp != nullptr)
+            {
+               if (  tmp->type == CT_SEMICOLON
+                  || tmp->type == CT_BRACE_OPEN)
+               {
+                  break;
+               }
+               else if (tmp->type == CT_TYPEDEF)
+               {
+                  set_chunk_type(pc, CT_PTR_TYPE);
+               }
+               tmp = chunk_get_prev_ncnl(tmp);
+            }
+         }
       }
    }
 
@@ -1617,24 +1622,43 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
       }
       else
       {
-         set_chunk_type(pc, CT_ARITH);
-         if (prev->type == CT_WORD)
+         // Issue # 1398
+         if (  ((pc->flags & PCF_IN_FCN_DEF) != 0)
+            && prev->type == CT_WORD
+            && pc->type == CT_AMP
+            && next->type == CT_WORD)
          {
-            tmp = chunk_get_prev_ncnl(prev);
-            if (tmp != nullptr)
+            /*
+             * Change CT_WORD before CT_AMP before CT_WORD to CT_TYPE
+             */
+            set_chunk_type(prev, CT_TYPE);
+         }
+         else
+         {
+            set_chunk_type(pc, CT_ARITH);
+            if (prev->type == CT_WORD)
             {
-               if (  chunk_is_semicolon(tmp)
-                  || tmp->type == CT_BRACE_OPEN
-                  || tmp->type == CT_QUALIFIER)
+               tmp = chunk_get_prev_ncnl(prev);
+               if (tmp != nullptr)
                {
-                  set_chunk_type(prev, CT_TYPE);
-                  set_chunk_type(pc, CT_ADDR);
-                  chunk_flags_set(next, PCF_VAR_1ST);
-               }
-               else if (tmp->type == CT_DC_MEMBER)
-               {
-                  set_chunk_type(prev, CT_TYPE);
-                  set_chunk_type(pc, CT_BYREF);
+                  if (  chunk_is_semicolon(tmp)
+                     || tmp->type == CT_BRACE_OPEN
+                     || tmp->type == CT_QUALIFIER)
+                  {
+                     set_chunk_type(pc, CT_BYREF);
+                     set_chunk_type(prev, CT_TYPE);
+                     if (!(  next->type == CT_OPERATOR
+                          || next->type == CT_TYPE
+                          || next->type == CT_DC_MEMBER))
+                     {
+                        chunk_flags_set(next, PCF_VAR_1ST);
+                     }
+                  }
+                  else if (tmp->type == CT_DC_MEMBER)
+                  {
+                     set_chunk_type(prev, CT_TYPE);
+                     set_chunk_type(pc, CT_BYREF);
+                  }
                }
             }
          }
@@ -1643,7 +1667,9 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
 
    if (pc->type == CT_MINUS || pc->type == CT_PLUS)
    {
-      if (prev->type == CT_POS || prev->type == CT_NEG)
+      if (  prev->type == CT_POS
+         || prev->type == CT_NEG
+         || prev->type == CT_ARITH)
       {
          set_chunk_type(pc, (pc->type == CT_MINUS) ? CT_NEG : CT_POS);
       }
@@ -1723,9 +1749,9 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
             {
                if (tmp->type == CT_ATTRIBUTE)
                {
-                  LOG_FMT(LGUY, "ATTRIBUTE found %s:%s\n",
-                          get_token_name(tmp->type), tmp->text());
-                  LOG_FMT(LGUY, "for token %s:%s\n", get_token_name(pc->type), pc->text());
+                  LOG_FMT(LGUY, "%s(%d): ATTRIBUTE found, type is %s, text() '%s'\n",
+                          __func__, __LINE__, get_token_name(tmp->type), tmp->text());
+                  LOG_FMT(LGUY, "for token, type is %s, text() '%s'\n", get_token_name(pc->type), pc->text());
                   // change CT_WORD => CT_TYPE
                   set_chunk_type(pc, CT_TYPE);
                   // change CT_STAR => CT_PTR_TYPE
@@ -1741,21 +1767,13 @@ void do_symbol_check(chunk_t *prev, chunk_t *pc, chunk_t *next)
          }
       }
    }
-
-   // Issue #548: inline T && someFunc(foo * *p, bar && q) { }
-   if (  pc->type == CT_BOOL
-      && chunk_is_str(pc, "&&", 2)
-      && chunk_ends_type(pc->prev))
-   {
-      set_chunk_type(pc, CT_BYREF);
-   }
 } // do_symbol_check
 
 
 static void check_double_brace_init(chunk_t *bo1)
 {
    LOG_FUNC_ENTRY();
-   LOG_FMT(LJDBI, "%s: %zu:%zu", __func__, bo1->orig_line, bo1->orig_col);
+   LOG_FMT(LJDBI, "%s(%d): orig_line is %zu, orig_col is %zu", __func__, __LINE__, bo1->orig_line, bo1->orig_col);
    chunk_t *pc = chunk_get_prev_ncnl(bo1);
    if (pc == nullptr)
    {
@@ -1783,7 +1801,7 @@ static void check_double_brace_init(chunk_t *bo1)
          }
          if (chunk_is_token(bc1, CT_BRACE_CLOSE))
          {
-            LOG_FMT(LJDBI, " - end %zu:%zu\n", bc2->orig_line, bc2->orig_col);
+            LOG_FMT(LJDBI, " - end, orig_line is %zu, orig_col is %zu\n", bc2->orig_line, bc2->orig_col);
             // delete bo2 and bc1
             bo1->str         += bo2->str;
             bo1->orig_col_end = bo2->orig_col_end;
@@ -1883,6 +1901,41 @@ void fix_symbols(void)
          }
       }
 
+      if ((pc->type == CT_EXTERN) && (cpd.lang_flags & LANG_ALLC))
+      {
+         chunk_t *next = chunk_get_next_ncnl(pc);
+         if (next->type == CT_STRING)
+         {
+            chunk_t *tmp = chunk_get_next_ncnl(next);
+            while (tmp != NULL)
+            {
+               if (  (tmp->type == CT_TYPE)
+                  || (tmp->type == CT_BRACE_OPEN)
+                  || (tmp->type == CT_ATTRIBUTE))
+               {
+                  break;
+               }
+
+               if (tmp->type == CT_WORD)
+               {
+                  tmp->flags |= PCF_STMT_START | PCF_EXPR_START;
+                  break;
+               }
+
+               tmp = chunk_get_next_ncnl(tmp);
+            }
+         }
+      }
+
+      if ((pc->type == CT_ATTRIBUTE) && (cpd.lang_flags & (LANG_ALLC)))
+      {
+         chunk_t *tmp = skip_attribute_next(pc);
+         if ((tmp != NULL) && (tmp->type == CT_WORD))
+         {
+            tmp->flags |= PCF_STMT_START | PCF_EXPR_START;
+         }
+      }
+
       /*
        * A variable definition is possible after at the start of a statement
        * that starts with: QUALIFIER, TYPE, or WORD
@@ -1949,20 +2002,31 @@ static void mark_function_return_type(chunk_t *fname, chunk_t *start, c_token_t 
    if (pc != nullptr)
    {
       // Step backwards from pc and mark the parent of the return type
-      LOG_FMT(LFCNR, "%s: (backwards) return type for '%s' @ %zu:%zu",
-              __func__, fname->text(), fname->orig_line, fname->orig_col);
-#ifdef DEBUG
-      LOG_FMT(LFCN, "\n");
-#endif
+      LOG_FMT(LFCNR, "%s(%d): (backwards) return type for '%s' @ orig_line is %zu, orig_col is %zu\n",
+              __func__, __LINE__, fname->text(), fname->orig_line, fname->orig_col);
 
       chunk_t *first = pc;
-      chunk_t *save;
       while (pc != nullptr)
       {
-         LOG_FMT(LFCNR, "%s(%d): pc: %s, type is %s\n", __func__, __LINE__, pc->text(), get_token_name(pc->type));
+         LOG_FMT(LFCNR, "%s(%d): text() '%s', type is %s\n", __func__, __LINE__, pc->text(), get_token_name(pc->type));
 #ifdef DEBUG
          log_pcf_flags(LFCNR, pc->flags);
 #endif
+         if (pc->type == CT_ANGLE_CLOSE)
+         {
+            pc = skip_template_prev(pc);
+            if (pc == nullptr || pc->type == CT_TEMPLATE)
+            {
+               //either expression is not complete or this is smth like 'template<T> void func()'
+               //  - we are not interested in 'template<T>' part
+               break;
+            }
+            else
+            {
+               //this is smth like 'vector<int> func()' and 'pc' is currently on 'vector' - just proceed
+            }
+         }
+
          if (  (  !chunk_is_type(pc)
                && pc->type != CT_OPERATOR
                && pc->type != CT_WORD
@@ -1975,49 +2039,47 @@ static void mark_function_return_type(chunk_t *fname, chunk_t *start, c_token_t 
          {
             first = pc;
          }
-         save = pc; // keep a copy
-         pc   = chunk_get_prev_ncnl(pc);
-         if (pc != nullptr)
-         {
-            log_pcf_flags(LFCNR, pc->flags);
-            // Issue #1027
-            if (  (pc->flags & PCF_IN_TEMPLATE)
-               && pc->type == CT_ANGLE_CLOSE)
-            {
-               // search the opening angle
-               pc = chunk_get_prev_type(pc, CT_ANGLE_OPEN, save->level);
-               if (pc != nullptr)
-               {
-                  // get the prev
-                  pc = chunk_get_prev(pc);
-                  if (pc != nullptr)
-                  {
-                     if (pc->type == CT_TYPE)
-                     {
-                        first = save;
-                        break;
-                     }
-                  }
-               }
-            }
-         }
+         pc = chunk_get_prev_ncnl(pc);
       }
 
+      // Changing words to types into tuple return types in CS.
+      bool is_return_tuple = false;
+      if (pc != nullptr && pc->type == CT_PAREN_CLOSE && (pc->flags & PCF_IN_PREPROC) == 0)
+      {
+         first           = chunk_skip_to_match_rev(pc);
+         is_return_tuple = true;
+      }
       pc = first;
       while (pc != nullptr)
       {
-         LOG_FMT(LFCNR, " [%s|%s]", pc->text(), get_token_name(pc->type));
+         LOG_FMT(LFCNR, " text() '%s', type is %s", pc->text(), get_token_name(pc->type));
 
          if (parent_type != CT_NONE)
          {
             set_chunk_parent(pc, parent_type);
          }
-         make_type(pc);
+         chunk_t *prev = chunk_get_prev_ncnl(pc);
+         if (  !is_return_tuple || pc->type != CT_WORD
+            || (prev != nullptr && prev->type != CT_TYPE))
+         {
+            make_type(pc);
+         }
          if (pc == start)
          {
             break;
          }
          pc = chunk_get_next_ncnl(pc);
+
+         //template angles should keep parent type CT_TEMPLATE
+         if (pc != nullptr && pc->type == CT_ANGLE_OPEN)
+         {
+            pc = chunk_get_next_type(pc, CT_ANGLE_CLOSE, pc->level);
+            if (pc == start)
+            {
+               break;
+            }
+            pc = chunk_get_next_ncnl(pc);
+         }
       }
       LOG_FMT(LFCNR, "\n");
    }
@@ -2027,8 +2089,8 @@ static void mark_function_return_type(chunk_t *fname, chunk_t *start, c_token_t 
 static bool mark_function_type(chunk_t *pc)
 {
    LOG_FUNC_ENTRY();
-   LOG_FMT(LFTYPE, "%s: [%s] %s @ %zu:%zu\n",
-           __func__, get_token_name(pc->type), pc->text(),
+   LOG_FMT(LFTYPE, "%s(%d): type is %s, text() '%s' @ orig_line is %zu, orig_col is %zu\n",
+           __func__, __LINE__, get_token_name(pc->type), pc->text(),
            pc->orig_line, pc->orig_col);
 
    size_t    star_count = 0;
@@ -2043,6 +2105,7 @@ static bool mark_function_type(chunk_t *pc)
 
    // Scan backwards across the name, which can only be a word and single star
    chunk_t *varcnk = chunk_get_prev_ncnl(pc);
+   varcnk = chunk_get_prev_ssq(varcnk);
    if (varcnk != nullptr && !chunk_is_word(varcnk))
    {
       if (  (cpd.lang_flags & LANG_OC)
@@ -2054,8 +2117,8 @@ static bool mark_function_type(chunk_t *pc)
       }
       else
       {
-         LOG_FMT(LFTYPE, "%s: not a word '%s' [%s] @ %zu:%zu\n",
-                 __func__, varcnk->text(), get_token_name(varcnk->type),
+         LOG_FMT(LFTYPE, "%s(%d): not a word: text() '%s', type is %s, @ orig_line is %zu:, orig_col is %zu\n",
+                 __func__, __LINE__, varcnk->text(), get_token_name(varcnk->type),
                  varcnk->orig_line, varcnk->orig_col);
          goto nogo_exit;
       }
@@ -2071,7 +2134,7 @@ static bool mark_function_type(chunk_t *pc)
       && (  !chunk_is_paren_open(apo)
          || ((apc = chunk_skip_to_match(apo)) == nullptr)))
    {
-      LOG_FMT(LFTYPE, "%s: not followed by parens\n", __func__);
+      LOG_FMT(LFTYPE, "%s(%d): not followed by parens\n", __func__, __LINE__);
       goto nogo_exit;
    }
    aft = chunk_get_next_ncnl(apc);
@@ -2085,7 +2148,7 @@ static bool mark_function_type(chunk_t *pc)
    }
    else
    {
-      LOG_FMT(LFTYPE, "%s: not followed by '{' or ';'\n", __func__);
+      LOG_FMT(LFTYPE, "%s(%d): not followed by '{' or ';'\n", __func__, __LINE__);
       goto nogo_exit;
    }
    ptp = (pc->flags & PCF_IN_TYPEDEF) ? CT_FUNC_TYPE : CT_FUNC_VAR;
@@ -2093,7 +2156,9 @@ static bool mark_function_type(chunk_t *pc)
    tmp = pc;
    while ((tmp = chunk_get_prev_ncnl(tmp)) != nullptr)
    {
-      LOG_FMT(LFTYPE, " -- [%s] %s on line %zu, col %zu",
+      tmp = chunk_get_prev_ssq(tmp);
+
+      LOG_FMT(LFTYPE, " -- type is %s, %s on orig_line %zu, orig_col is %zu",
               get_token_name(tmp->type), tmp->text(),
               tmp->orig_line, tmp->orig_col);
 
@@ -2124,19 +2189,22 @@ static bool mark_function_type(chunk_t *pc)
       }
       else
       {
-         LOG_FMT(LFTYPE, " --  unexpected token [%s] %s on line %zu, col %zu\n",
+         LOG_FMT(LFTYPE, " --  unexpected token: type is %s, text() '%s', on orig_line %zu, orig_col %zu\n",
                  get_token_name(tmp->type), tmp->text(),
                  tmp->orig_line, tmp->orig_col);
          goto nogo_exit;
       }
    }
 
+   // Fixes #issue 1577
+   // Allow word count 2 incase of function pointer declaration.
+   // Ex: bool (__stdcall* funcptr)(int, int);
    if (  star_count > 1
-      || word_count > 1
+      || (word_count > 1 && !(word_count == 2 && ptp == CT_FUNC_VAR))
       || ((star_count + word_count) == 0))
    {
-      LOG_FMT(LFTYPE, "%s: bad counts word:%zu, star:%zu\n", __func__,
-              word_count, star_count);
+      LOG_FMT(LFTYPE, "%s(%d): bad counts word: %zu, star: %zu\n",
+              __func__, __LINE__, word_count, star_count);
       goto nogo_exit;
    }
 
@@ -2184,7 +2252,7 @@ static bool mark_function_type(chunk_t *pc)
    tmp = pc;
    while ((tmp = chunk_get_prev_ncnl(tmp)) != nullptr)
    {
-      LOG_FMT(LFTYPE, " ++ [%s] %s on line %zu, col %zu\n",
+      LOG_FMT(LFTYPE, " ++ type is %s, text() '%s', on orig_line %zu, orig_col %zu\n",
               get_token_name(tmp->type), tmp->text(),
               tmp->orig_line, tmp->orig_col);
 
@@ -2220,7 +2288,7 @@ nogo_exit:
    tmp = chunk_get_next_ncnl(pc);
    if (chunk_is_paren_open(tmp))
    {
-      LOG_FMT(LFTYPE, "%s:%d setting FUNC_CALL on %zu:%zu\n",
+      LOG_FMT(LFTYPE, "%s(%d): setting FUNC_CALL on orig_line is %zu, orig_col is %zu\n",
               __func__, __LINE__, tmp->orig_line, tmp->orig_col);
       flag_parens(tmp, 0, CT_FPAREN_OPEN, CT_FUNC_CALL, false);
    }
@@ -2285,8 +2353,8 @@ static chunk_t *process_return(chunk_t *pc)
       {
          if (cpd.settings[UO_mod_paren_on_return].a == AV_REMOVE)
          {
-            LOG_FMT(LRETURN, "%s: removing parens on line %zu\n",
-                    __func__, pc->orig_line);
+            LOG_FMT(LRETURN, "%s(%d): removing parens on orig_line %zu\n",
+                    __func__, __LINE__, pc->orig_line);
 
             // lower the level of everything
             for (temp = next; temp != cpar; temp = chunk_get_next(temp))
@@ -2305,8 +2373,8 @@ static chunk_t *process_return(chunk_t *pc)
          }
          else
          {
-            LOG_FMT(LRETURN, "%s: keeping parens on line %zu\n",
-                    __func__, pc->orig_line);
+            LOG_FMT(LRETURN, "%s(%d): keeping parens on orig_line %zu\n",
+                    __func__, __LINE__, pc->orig_line);
 
             // mark & keep them
             set_chunk_parent(next, CT_RETURN);
@@ -2349,8 +2417,8 @@ static chunk_t *process_return(chunk_t *pc)
       chunk.orig_line = semi->orig_line;
       cpar            = chunk_add_before(&chunk, semi);
 
-      LOG_FMT(LRETURN, "%s: added parens on line %zu\n",
-              __func__, pc->orig_line);
+      LOG_FMT(LRETURN, "%s(%d): added parens on orig_line %zu\n",
+              __func__, __LINE__, pc->orig_line);
 
       for (temp = next; temp != cpar; temp = chunk_get_next(temp))
       {
@@ -2405,14 +2473,15 @@ static void fix_casts(chunk_t *start)
    bool       doubtful_cast = false;
 
 
-   LOG_FMT(LCASTS, "%s:line %zu, col %zu:", __func__, start->orig_line, start->orig_col);
+   LOG_FMT(LCASTS, "%s(%d): orig_line is %zu, orig_col is %zu:",
+           __func__, __LINE__, start->orig_line, start->orig_col);
 
    prev = chunk_get_prev_ncnl(start);
    if (prev == nullptr)
    {
       return;
    }
-   if (prev != nullptr && prev->type == CT_PP_DEFINED)
+   if (chunk_is_token(prev, CT_PP_DEFINED))
    {
       LOG_FMT(LCASTS, " -- not a cast - after defined\n");
       return;
@@ -2426,18 +2495,22 @@ static void fix_casts(chunk_t *start)
             || pc->type == CT_WORD
             || pc->type == CT_QUALIFIER
             || pc->type == CT_DC_MEMBER
+            || pc->type == CT_PP
             || pc->type == CT_STAR
+            || pc->type == CT_QUESTION
             || pc->type == CT_CARET
             || pc->type == CT_TSQUARE
+            || ((pc->type == CT_ANGLE_OPEN || pc->type == CT_ANGLE_CLOSE) && (cpd.lang_flags & (LANG_OC | LANG_JAVA)))
+            || ((pc->type == CT_QUESTION || pc->type == CT_COMMA || pc->type == CT_MEMBER) && (cpd.lang_flags & (LANG_JAVA)))
             || pc->type == CT_AMP))
    {
       LOG_FMT(LCASTS, " [%s]", get_token_name(pc->type));
 
-      if (pc->type == CT_WORD)
+      if (pc->type == CT_WORD || (last && last->type == CT_ANGLE_CLOSE && pc->type == CT_DC_MEMBER))
       {
          word_count++;
       }
-      else if (pc->type == CT_DC_MEMBER)
+      else if (pc->type == CT_DC_MEMBER || pc->type == CT_MEMBER || pc->type == CT_PP)
       {
          word_count--;
       }
@@ -2451,7 +2524,7 @@ static void fix_casts(chunk_t *start)
       || pc->type != CT_PAREN_CLOSE
       || prev->type == CT_OC_CLASS)
    {
-      LOG_FMT(LCASTS, " -- not a cast, hit [%s]\n",
+      LOG_FMT(LCASTS, " -- not a cast, hit type is %s\n",
               pc == NULL ? "NULL"  : get_token_name(pc->type));
       return;
    }
@@ -2467,7 +2540,8 @@ static void fix_casts(chunk_t *start)
    if (  last->type == CT_STAR
       || last->type == CT_CARET
       || last->type == CT_PTR_TYPE
-      || last->type == CT_TYPE)
+      || last->type == CT_TYPE
+      || (last->type == CT_ANGLE_CLOSE && (cpd.lang_flags & (LANG_OC | LANG_JAVA))))
    {
       verb = "for sure";
    }
@@ -2523,7 +2597,7 @@ static void fix_casts(chunk_t *start)
       do
       {
          after = chunk_get_next_ncnl(after);
-      } while (after != nullptr && after->type == CT_PAREN_OPEN);
+      } while (chunk_is_token(after, CT_PAREN_OPEN));
 
       if (after == nullptr)
       {
@@ -2575,14 +2649,14 @@ static void fix_casts(chunk_t *start)
               && (!(  pc->type == CT_SQUARE_OPEN
                    && (cpd.lang_flags & LANG_OC))))
       {
-         LOG_FMT(LCASTS, " -- not a cast - followed by '%s' %s\n",
+         LOG_FMT(LCASTS, " -- not a cast - followed by text() '%s', type is %s\n",
                  pc->text(), get_token_name(pc->type));
          return;
       }
 
       if (nope)
       {
-         LOG_FMT(LCASTS, " -- not a cast - '%s' followed by %s\n",
+         LOG_FMT(LCASTS, " -- not a cast - text() '%s' followed by type %s\n",
                  pc->text(), get_token_name(after->type));
          return;
       }
@@ -2598,7 +2672,7 @@ static void fix_casts(chunk_t *start)
       || chunk_is_token(pc, CT_COMMA)
       || chunk_is_paren_close(pc))
    {
-      LOG_FMT(LCASTS, " -- not a cast - followed by %s\n", get_token_name(pc->type));
+      LOG_FMT(LCASTS, " -- not a cast - followed by type %s\n", get_token_name(pc->type));
       return;
    }
 
@@ -2679,31 +2753,26 @@ static void fix_enum_struct_union(chunk_t *pc)
    // the next item is either a type or open brace
    next = chunk_get_next_ncnl(pc);
    // the enum-key might be enum, enum class or enum struct (TODO)
-   if (next != nullptr && next->type == CT_ENUM_CLASS)
+   if (chunk_is_token(next, CT_ENUM_CLASS))
    {
       next = chunk_get_next_ncnl(next); // get the next one
    }
    // the next item is either a type, an attribute (TODO), an identifier, a colon or open brace
-   if (next != nullptr && next->type == CT_TYPE)
+   if (chunk_is_token(next, CT_TYPE))
    {
       // i.e. "enum xyz : unsigned int { ... };"
       // i.e. "enum class xyz : unsigned int { ... };"
       // xyz is a type
       set_chunk_parent(next, pc->type);
-      prev = next;  // save xyz
+      prev = next;                                       // save xyz
       next = chunk_get_next_ncnl(next);
-      if (next == nullptr)
+      if (next == nullptr || next->type == CT_SEMICOLON) // c++ forward declaration
       {
          return;
       }
       set_chunk_parent(next, pc->type);
 
       // next up is either a colon, open brace, or open parenthesis (pawn)
-      if (!next)
-      {
-         return;
-      }
-
       if ((cpd.lang_flags & LANG_PAWN) && next->type == CT_PAREN_OPEN)
       {
          next = set_paren_parent(next, CT_ENUM);
@@ -2717,15 +2786,25 @@ static void fix_enum_struct_union(chunk_t *pc)
             make_type(next);
             next = chunk_get_next_ncnl(next);
             // enum TYPE : unsigned int { ... };
-            if (next != nullptr && next->type == CT_TYPE)
+            if (chunk_is_token(next, CT_TYPE))
             {
                // get the next part of the type
                next = chunk_get_next_ncnl(next);
             }
          }
       }
+      else if (pc->type == CT_STRUCT && next->type == CT_PAREN_OPEN)
+      {
+         // Fix #1267 structure attributes
+         // struct __attribute__(align(x)) struct_name;
+         // skip to matching parenclose and make next token as type.
+         next = chunk_skip_to_match(next);
+         next = chunk_get_next_ncnl(next);
+         set_chunk_type(next, CT_TYPE);
+         set_chunk_parent(next, pc->type);
+      }
    }
-   if (next != nullptr && next->type == CT_BRACE_OPEN)
+   if (chunk_is_token(next, CT_BRACE_OPEN))
    {
       flag_series(pc, next, (pc->type == CT_ENUM) ? PCF_IN_ENUM : PCF_IN_STRUCT);
       flag_parens(next, (pc->type == CT_ENUM) ? PCF_IN_ENUM : PCF_IN_STRUCT,
@@ -2819,25 +2898,23 @@ static void fix_enum_struct_union(chunk_t *pc)
 static void fix_typedef(chunk_t *start)
 {
    LOG_FUNC_ENTRY();
-
    if (start == nullptr)
    {
       return;
    }
-
-   LOG_FMT(LTYPEDEF, "%s: typedef @ %zu:%zu\n", __func__, start->orig_line, start->orig_col);
+   LOG_FMT(LTYPEDEF, "%s(%d): typedef @ orig_line %zu, orig_col %zu\n",
+           __func__, __LINE__, start->orig_line, start->orig_col);
 
    chunk_t *the_type = nullptr;
-   chunk_t *open_paren;
-   chunk_t *last_op = nullptr;
+   chunk_t *last_op  = nullptr;
 
    /*
     * Mark everything in the typedef and scan for ")(", which makes it a
     * function type
     */
-   chunk_t *next = start;
-   while (  ((next = chunk_get_next_ncnl(next, scope_e::PREPROC)) != nullptr)
-         && next->level >= start->level)
+   for (chunk_t *next = chunk_get_next_ncnl(start, scope_e::PREPROC)
+        ; next != nullptr && next->level >= start->level
+        ; next = chunk_get_next_ncnl(next, scope_e::PREPROC))
    {
       chunk_flags_set(next, PCF_IN_TYPEDEF);
       if (start->level == next->level)
@@ -2876,12 +2953,13 @@ static void fix_typedef(chunk_t *start)
       flag_parens(last_op, 0, CT_FPAREN_OPEN, CT_TYPEDEF, false);
       fix_fcn_def_params(last_op);
 
-      open_paren = nullptr;
-      the_type   = chunk_get_prev_ncnl(last_op, scope_e::PREPROC);
+      the_type = chunk_get_prev_ncnl(last_op, scope_e::PREPROC);
       if (the_type == nullptr)
       {
          return;
       }
+
+      chunk_t *open_paren = nullptr;
       if (chunk_is_paren_close(the_type))
       {
          open_paren = chunk_skip_to_match_rev(the_type);
@@ -2899,18 +2977,18 @@ static void fix_typedef(chunk_t *start)
       }
       set_chunk_parent(the_type, CT_TYPEDEF);
 
-      LOG_FMT(LTYPEDEF, "%s: fcn typedef [%s] on line %zu\n",
-              __func__, the_type->text(), the_type->orig_line);
+      LOG_FMT(LTYPEDEF, "%s(%d): fcn typedef text() '%s', on orig_line %zu\n",
+              __func__, __LINE__, the_type->text(), the_type->orig_line);
 
       // If we are aligning on the open parenthesis, grab that instead
-      if (open_paren && cpd.settings[UO_align_typedef_func].u == 1)
+      if (open_paren != nullptr && cpd.settings[UO_align_typedef_func].u == 1)
       {
          the_type = open_paren;
       }
       if (cpd.settings[UO_align_typedef_func].u != 0)
       {
-         LOG_FMT(LTYPEDEF, "%s:  -- align anchor on [%s] @ %zu:%zu\n",
-                 __func__, the_type->text(), the_type->orig_line, the_type->orig_col);
+         LOG_FMT(LTYPEDEF, "%s(%d):  -- align anchor on text() %s, @ orig_line %zu, orig_col %zu\n",
+                 __func__, __LINE__, the_type->text(), the_type->orig_line, the_type->orig_col);
          chunk_flags_set(the_type, PCF_ANCHOR);
       }
 
@@ -2922,30 +3000,27 @@ static void fix_typedef(chunk_t *start)
     * Skip over enum/struct/union stuff, as we know it isn't a return type
     * for a function type
     */
-   next = chunk_get_next_ncnl(start, scope_e::PREPROC);
-   if (next == nullptr)
+   chunk_t *after = chunk_get_next_ncnl(start, scope_e::PREPROC);
+   if (after == nullptr)
    {
       return;
    }
-   if (  next->type != CT_ENUM
-      && next->type != CT_STRUCT
-      && next->type != CT_UNION)
+   if (  after->type != CT_ENUM
+      && after->type != CT_STRUCT
+      && after->type != CT_UNION)
    {
       if (the_type != nullptr)
       {
          // We have just a regular typedef
-         LOG_FMT(LTYPEDEF, "%s: regular typedef [%s] on line %zu\n",
-                 __func__, the_type->text(), the_type->orig_line);
+         LOG_FMT(LTYPEDEF, "%s(%d): regular typedef text() %s, on orig_line %zu\n",
+                 __func__, __LINE__, the_type->text(), the_type->orig_line);
          chunk_flags_set(the_type, PCF_ANCHOR);
       }
       return;
    }
 
-   // We have a struct/union/enum type, set the parent
-   c_token_t tag = next->type;
-
-   // the next item should be either a type or {
-   next = chunk_get_next_ncnl(next, scope_e::PREPROC);
+   // We have a struct/union/enum, next should be either a type or {
+   chunk_t *next = chunk_get_next_ncnl(after, scope_e::PREPROC);
    if (next == nullptr)
    {
       return;
@@ -2953,26 +3028,37 @@ static void fix_typedef(chunk_t *start)
    if (next->type == CT_TYPE)
    {
       next = chunk_get_next_ncnl(next, scope_e::PREPROC);
-   }
-   if (next == nullptr)
-   {
-      return;
+      if (next == nullptr)
+      {
+         return;
+      }
    }
    if (next->type == CT_BRACE_OPEN)
    {
-      set_chunk_parent(next, tag);
       // Skip to the closing brace
-      next = chunk_get_next_type(next, CT_BRACE_CLOSE, next->level, scope_e::PREPROC);
-      if (next != nullptr)
+      chunk_t *br_c = chunk_get_next_type(next, CT_BRACE_CLOSE, next->level, scope_e::PREPROC);
+      if (br_c != nullptr)
       {
+         const c_token_t tag = after->type;
          set_chunk_parent(next, tag);
+         set_chunk_parent(br_c, tag);
+
+         if (tag == CT_ENUM)
+         {
+            flag_series(after, br_c, PCF_IN_ENUM);
+         }
+         else if (tag == CT_STRUCT)
+         {
+            flag_series(after, br_c, PCF_IN_STRUCT);
+         }
       }
    }
 
    if (the_type != nullptr)
    {
-      LOG_FMT(LTYPEDEF, "%s: %s typedef [%s] on line %zu\n",
-              __func__, get_token_name(tag), the_type->text(), the_type->orig_line);
+      LOG_FMT(LTYPEDEF, "%s(%d): %s typedef text() %s, on orig_line %zu\n",
+              __func__, __LINE__, get_token_name(after->type), the_type->text(),
+              the_type->orig_line);
       chunk_flags_set(the_type, PCF_ANCHOR);
    }
 } // fix_typedef
@@ -3020,8 +3106,8 @@ void combine_labels(void)
    {
       if (cur->type == CT_NEWLINE)
       {
-         LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, NEWLINE\n",
-                 __func__, __LINE__, cur->orig_line, cur->orig_col);
+         LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, <Newline>, nl is %zu\n",
+                 __func__, __LINE__, cur->orig_line, cur->orig_col, cur->nl_count);
       }
       else if (cur->type == CT_VBRACE_OPEN)
       {
@@ -3068,7 +3154,7 @@ void combine_labels(void)
          }
       }
 
-      if (next->type == CT_QUESTION)
+      if ((next->type == CT_QUESTION) && ((next->flags & PCF_IN_TEMPLATE) == 0))
       {
          cs.Push_Back(next);
       }
@@ -3103,7 +3189,7 @@ void combine_labels(void)
             hit_case = false;
             set_chunk_type(next, CT_CASE_COLON);
             tmp = chunk_get_next_ncnl(next);
-            if (tmp != nullptr && tmp->type == CT_BRACE_OPEN)
+            if (chunk_is_token(tmp, CT_BRACE_OPEN))
             {
                set_chunk_parent(tmp, CT_CASE);
                tmp = chunk_get_next_type(tmp, CT_BRACE_CLOSE, tmp->level);
@@ -3112,6 +3198,10 @@ void combine_labels(void)
                   set_chunk_parent(tmp, CT_CASE);
                }
             }
+         }
+         else if (cur->flags & PCF_IN_WHERE_SPEC)
+         {
+            /* leave colons in where-constraint clauses alone */
          }
          else
          {
@@ -3166,11 +3256,8 @@ void combine_labels(void)
                {
                   return;
                }
-#ifdef DEBUG
-               LOG_FMT(LGUY, "(%d) ", __LINE__);
-#endif
-               LOG_FMT(LGUY, "%s: %zu:%zu, tmp=%s\n",
-                       __func__, tmp->orig_line, tmp->orig_col, (tmp->type == CT_NEWLINE) ? "<NL>" : tmp->text());
+               LOG_FMT(LGUY, "%s(%d): orig_line is %zu, orig_col is %zu, tmp '%s'\n   ",
+                       __func__, __LINE__, tmp->orig_line, tmp->orig_col, (tmp->type == CT_NEWLINE) ? "<Newline>" : tmp->text());
                log_pcf_flags(LGUY, tmp->flags);
                if (next->flags & PCF_IN_FCN_CALL)
                {
@@ -3187,8 +3274,28 @@ void combine_labels(void)
                    * the CT_SIZEOF isn't great - test 31720 happens to use a sizeof expr,
                    * but this really should be able to handle any constant expr
                    */
-                  set_chunk_type(cur, CT_LABEL);
-                  set_chunk_type(next, CT_LABEL_COLON);
+                  // Fix for #1242
+                  // For MIDL_INTERFACE classes class name is tokenized as Label.
+                  // Corrected the identification of Label in c style languages.
+                  if (  (cpd.lang_flags & (LANG_C | LANG_CPP | LANG_CS))
+                     && (!(cpd.lang_flags & LANG_OC)))
+                  {
+                     chunk_t *labelPrev = prev;
+                     if (labelPrev->type == CT_NEWLINE)
+                     {
+                        labelPrev = chunk_get_prev_ncnl(prev);
+                     }
+                     if (labelPrev->type != CT_FPAREN_CLOSE)
+                     {
+                        set_chunk_type(cur, CT_LABEL);
+                        set_chunk_type(next, CT_LABEL_COLON);
+                     }
+                  }
+                  else
+                  {
+                     set_chunk_type(cur, CT_LABEL);
+                     set_chunk_type(next, CT_LABEL_COLON);
+                  }
                }
                else if (next->flags & (PCF_IN_STRUCT | PCF_IN_CLASS | PCF_IN_TYPEDEF))
                {
@@ -3251,19 +3358,30 @@ void combine_labels(void)
             else
             {
                tmp = chunk_get_next_ncnl(next);
-               if (  tmp != nullptr
-                  && (tmp->type == CT_BASE || tmp->type == CT_THIS))
+               if (tmp != nullptr)
+
                {
-                  // ignore it, as it is a C# base thingy
-               }
-               else
-               {
-                  LOG_FMT(LWARN, "%s:%zu unexpected colon in col %zu n-parent=%s c-parent=%s l=%zu bl=%zu\n",
-                          cpd.filename, next->orig_line, next->orig_col,
-                          get_token_name(next->parent_type),
-                          get_token_name(cur->parent_type),
-                          next->level, next->brace_level);
-                  cpd.error_count++;
+                  if (tmp->type == CT_BASE || tmp->type == CT_THIS)
+                  {
+                     // ignore it, as it is a C# base thingy
+                  }
+                  else if (cpd.lang_flags & LANG_CS)
+                  {
+                     // there should be a better solution for that
+                     //LOG_FMT(LWARN, "%s(%d): orig_line is %zu, orig_col is %zu, tmp '%s', type is %s\n",
+                     //        __func__, __LINE__, tmp->orig_line, tmp->orig_col, tmp->text(), get_token_name(tmp->type));
+                     //LOG_FMT(LWARN, "%s(%d): orig_line is %zu, orig_col is %zu, next '%s', type is %s\n",
+                     //        __func__, __LINE__, next->orig_line, next->orig_col, next->text(), get_token_name(next->type));
+                  }
+                  else
+                  {
+                     LOG_FMT(LWARN, "%s:%zu unexpected colon in col %zu n-parent=%s c-parent=%s l=%zu bl=%zu\n",
+                             cpd.filename.c_str(), next->orig_line, next->orig_col,
+                             get_token_name(next->parent_type),
+                             get_token_name(cur->parent_type),
+                             next->level, next->brace_level);
+                     cpd.error_count++;
+                  }
                }
             }
          }
@@ -3289,8 +3407,8 @@ static void mark_variable_stack(ChunkStack &cs, log_sev_t sev)
 
    if (var_name != nullptr)
    {
-      LOG_FMT(LFCNP, "%s: parameter on line %zu :",
-              __func__, var_name->orig_line);
+      LOG_FMT(LFCNP, "%s(%d): parameter on orig_line %zu :",
+              __func__, __LINE__, var_name->orig_line);
 
       size_t  word_cnt = 0;
       chunk_t *word_type;
@@ -3333,8 +3451,8 @@ static void fix_fcn_def_params(chunk_t *start)
       return;
    }
 
-   LOG_FMT(LFCNP, "%s: %s [%s] on line %zu, level %zu\n",
-           __func__, start->text(), get_token_name(start->type), start->orig_line, start->level);
+   LOG_FMT(LFCNP, "%s(%d): text() '%s', type is %s, on orig_line %zu, level is %zu\n",
+           __func__, __LINE__, start->text(), get_token_name(start->type), start->orig_line, start->level);
 
    while (start != nullptr && !chunk_is_paren_open(start))
    {
@@ -3357,20 +3475,20 @@ static void fix_fcn_def_params(chunk_t *start)
       if (  ((start->len() == 1) && (start->str[0] == ')'))
          || pc->level < level)
       {
-         LOG_FMT(LFCNP, "%s: bailed on %s on line %zu\n",
-                 __func__, pc->text(), pc->orig_line);
+         LOG_FMT(LFCNP, "%s(%d): bailed on text() '%s', on orig_line %zu\n",
+                 __func__, __LINE__, pc->text(), pc->orig_line);
          break;
       }
 
-      LOG_FMT(LFCNP, "%s: %s %s on line %zu, level %zu\n",
-              __func__, (pc->level > level) ? "skipping" : "looking at",
+      LOG_FMT(LFCNP, "%s(%d): %s, text() '%s' on orig_line %zu, level %zu\n",
+              __func__, __LINE__, (pc->level > level) ? "skipping" : "looking at",
               pc->text(), pc->orig_line, pc->level);
 
       if (pc->level > level)
       {
          continue;
       }
-      if (chunk_is_star(pc) || chunk_is_msref(pc))
+      if (chunk_is_star(pc) || chunk_is_msref(pc) || chunk_is_nullable(pc))
       {
          set_chunk_type(pc, CT_PTR_TYPE);
          cs.Push_Back(pc);
@@ -3426,7 +3544,7 @@ static chunk_t *fix_var_def(chunk_t *start)
    int        idx;
    int        ref_idx;
 
-   LOG_FMT(LFVD, "%s(%d): start at [pc->orig_line is %zu, pc->orig_col is %zu]",
+   LOG_FMT(LFVD, "%s(%d): start at pc->orig_line is %zu, pc->orig_col is %zu\n",
            __func__, __LINE__, pc->orig_line, pc->orig_col);
 
    // Scan for words and types and stars oh my!
@@ -3439,37 +3557,54 @@ static chunk_t *fix_var_def(chunk_t *start)
             || pc->type == CT_MEMBER
             || chunk_is_ptr_operator(pc)))
    {
-      LOG_FMT(LFVD, ", pc->text() '%s', type is %s", pc->text(), get_token_name(pc->type));
+      LOG_FMT(LFVD, "%s(%d):   1:pc->text() '%s', type is %s\n",
+              __func__, __LINE__, pc->text(), get_token_name(pc->type));
       cs.Push_Back(pc);
       pc = chunk_get_next_ncnl(pc);
+      LOG_FMT(LFVD, "%s(%d):   2:pc->text() '%s', type is %s\n",
+              __func__, __LINE__, pc->text(), get_token_name(pc->type));
       if (pc == nullptr)
       {
+         LOG_FMT(LFVD, "%s(%d): pc is nullptr\n", __func__, __LINE__);
          return(nullptr);
       }
 
       // Skip templates and attributes
       pc = skip_template_next(pc);
+      LOG_FMT(LFVD, "%s(%d):   3:pc->text() '%s', type is %s\n",
+              __func__, __LINE__, pc->text(), get_token_name(pc->type));
       if (pc == nullptr)
       {
+         LOG_FMT(LFVD, "%s(%d): pc is nullptr\n", __func__, __LINE__);
          return(nullptr);
       }
       pc = skip_attribute_next(pc);
+      LOG_FMT(LFVD, "%s(%d):   4:pc->text() '%s', type is %s\n",
+              __func__, __LINE__, pc->text(), get_token_name(pc->type));
       if (pc == nullptr)
       {
+         LOG_FMT(LFVD, "%s(%d): pc is nullptr\n", __func__, __LINE__);
          return(nullptr);
       }
       if (cpd.lang_flags & LANG_JAVA)
       {
          pc = skip_tsquare_next(pc);
+         LOG_FMT(LFVD, "%s(%d):   5:pc->text() '%s', type is %s\n", __func__, __LINE__, pc->text(), get_token_name(pc->type));
       }
    }
    end = pc;
 
-   LOG_FMT(LFVD, ", end->type is %s\n", (end != NULL) ? get_token_name(end->type) : "NULL");
-
    if (end == nullptr)
    {
+      LOG_FMT(LFVD, "%s(%d): end is nullptr\n", __func__, __LINE__);
       return(nullptr);
+   }
+   LOG_FMT(LFVD, "\n%s(%d): end->type is %s\n", __func__, __LINE__, get_token_name(end->type));
+
+   if (  cs.Len() == 1
+      && end->type == CT_BRACE_OPEN && end->parent_type == CT_BRACED_INIT_LIST)
+   {
+      set_chunk_type(cs.Get(0)->m_pc, CT_TYPE);
    }
 
    // Function defs are handled elsewhere
@@ -3519,13 +3654,13 @@ static chunk_t *fix_var_def(chunk_t *start)
       return(skip_to_next_statement(end));
    }
 
-   LOG_FMT(LFVD2, "%s:%zu TYPE : ", __func__, start->orig_line);
+   LOG_FMT(LFVD2, "%s(%d): orig_line is %zu, TYPE : ", __func__, __LINE__, start->orig_line);
    for (size_t idxForCs = 0; idxForCs < cs.Len() - 1; idxForCs++)
    {
       tmp_pc = cs.Get(idxForCs)->m_pc;
       make_type(tmp_pc);
       chunk_flags_set(tmp_pc, PCF_VAR_TYPE);
-      LOG_FMT(LFVD2, " %s[%s]", tmp_pc->text(), get_token_name(tmp_pc->type));
+      LOG_FMT(LFVD2, " '%s'[%s]", tmp_pc->text(), get_token_name(tmp_pc->type));
    }
    LOG_FMT(LFVD2, "\n");
 
@@ -3584,8 +3719,8 @@ static chunk_t *mark_variable_definition(chunk_t *start)
    chunk_t *pc   = start;
    size_t  flags = PCF_VAR_1ST_DEF;
 
-   LOG_FMT(LVARDEF, "%s: line %zu, col %zu '%s' type %s\n",
-           __func__, pc->orig_line, pc->orig_col, pc->text(),
+   LOG_FMT(LVARDEF, "%s(%d): orig_line %zu, orig_col %zu, text() '%s', type is %s\n",
+           __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(),
            get_token_name(pc->type));
 
    pc = start;
@@ -3601,8 +3736,8 @@ static chunk_t *mark_variable_definition(chunk_t *start)
          }
          flags &= ~PCF_VAR_1ST;
 
-         LOG_FMT(LVARDEF, "%s:%zu marked '%s'[%s] in col %zu flags: %#" PRIx64 " -> %#" PRIx64 "\n",
-                 __func__, pc->orig_line, pc->text(),
+         LOG_FMT(LVARDEF, "%s(%d): orig_line is %zu, marked text() '%s'[%s] in orig_col %zu, flags: %#" PRIx64 " -> %#" PRIx64 "\n",
+                 __func__, __LINE__, pc->orig_line, pc->text(),
                  get_token_name(pc->type), pc->orig_col, flg, pc->flags);
       }
       else if (chunk_is_star(pc) || chunk_is_msref(pc))
@@ -3753,10 +3888,6 @@ static bool can_be_full_param(chunk_t *start, chunk_t *end)
          {
             return(false);
          }
-         if (tmp2 == nullptr)
-         {
-            return(false);
-         }
          if (chunk_is_str(tmp1, "(", 1))
          {
             tmp3 = chunk_skip_to_match(tmp1, scope_e::PREPROC);
@@ -3806,7 +3937,8 @@ static bool can_be_full_param(chunk_t *start, chunk_t *end)
               || (word_cnt == 1 && type_count == 1));
 
    LOG_FMT(LFPARAM, " <== [%s] %s!\n",
-           get_token_name(pc->type), ret ? "Yup" : "Unlikely");
+           (pc == nullptr ? "nullptr" : get_token_name(pc->type)),
+           ret ? "Yup" : "Unlikely");
    return(ret);
 } // can_be_full_param
 
@@ -3814,7 +3946,13 @@ static bool can_be_full_param(chunk_t *start, chunk_t *end)
 static void mark_function(chunk_t *pc)
 {
    LOG_FUNC_ENTRY();
+   if (pc == nullptr)
+   {
+      return;
+   }
 
+   LOG_FMT(LFCN, "%s(%d): orig_line is %zu, orig_col is %zu, text() '%s'\n",
+           __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text());
    chunk_t *prev = chunk_get_prev_ncnlnp(pc);
    chunk_t *next = chunk_get_next_ncnlnp(pc);
    if (next == nullptr)
@@ -3895,23 +4033,18 @@ static void mark_function(chunk_t *pc)
       }
    }
 
-#ifdef DEBUG
-   LOG_FMT(LFCN, "\n(%d) ", __LINE__);
-#endif
-   LOG_FMT(LFCN, "%s: orig_line=%zu] %s[%s] - parent=%s level=%zu/%zu, next=%s[%s] - level=%zu\n",
-           __func__, pc->orig_line, pc->text(),
-           get_token_name(pc->type), get_token_name(pc->parent_type),
+   LOG_FMT(LFCN, "%s(%d): orig_line is %zu, orig_col is %zu, text() '%s, type is %s, parent_type is %s\n",
+           __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(),
+           get_token_name(pc->type), get_token_name(pc->parent_type));
+   LOG_FMT(LFCN, "   level is %zu, brace_level is %zu, next->text() '%s', next->type is %s, next->level is %zu\n",
            pc->level, pc->brace_level,
            next->text(), get_token_name(next->type), next->level);
 
    if (pc->flags & PCF_IN_CONST_ARGS)
    {
       set_chunk_type(pc, CT_FUNC_CTOR_VAR);
-#ifdef DEBUG
-      LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-      LOG_FMT(LFCN, "  1) Marked [%s] as FUNC_CTOR_VAR on line %zu col %zu\n",
-              pc->text(), pc->orig_line, pc->orig_col);
+      LOG_FMT(LFCN, "%s(%d)   1) Marked [%s] as FUNC_CTOR_VAR on line %zu col %zu\n",
+              __func__, __LINE__, pc->text(), pc->orig_line, pc->orig_col);
       next = skip_template_next(next);
       if (next == nullptr)
       {
@@ -3940,11 +4073,8 @@ static void mark_function(chunk_t *pc)
 
    if (paren_open == nullptr || paren_close == nullptr)
    {
-#ifdef DEBUG
-      LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-      LOG_FMT(LFCN, "No parens found for [%s] on line %zu col %zu\n",
-              pc->text(), pc->orig_line, pc->orig_col);
+      LOG_FMT(LFCN, "%s(%d): No parens found for [%s] on orig_line %zu, orig_col %zu\n",
+              __func__, __LINE__, pc->text(), pc->orig_line, pc->orig_col);
       return;
    }
 
@@ -3988,6 +4118,9 @@ static void mark_function(chunk_t *pc)
          tmp3 = chunk_get_next_ncnl(tmp2);
       }
 
+      tmp3 = chunk_get_next_ssq(tmp3);
+
+
       if (  chunk_is_str(tmp3, ")", 1)
          && (  chunk_is_star(tmp1)
             || chunk_is_msref(tmp1)
@@ -3996,27 +4129,18 @@ static void mark_function(chunk_t *pc)
       {
          if (tmp2)
          {
-#ifdef DEBUG
-            LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-            LOG_FMT(LFCN, "%s: [%zu/%zu] function variable [%s], changing [%s] into a type\n",
-                    __func__, pc->orig_line, pc->orig_col, tmp2->text(), pc->text());
+            LOG_FMT(LFCN, "%s(%d): orig_line is %zu, orig_col is %zu, function variable '%s', changing '%s' into a type\n",
+                    __func__, __LINE__, pc->orig_line, pc->orig_col, tmp2->text(), pc->text());
             set_chunk_type(tmp2, CT_FUNC_VAR);
             flag_parens(paren_open, 0, CT_PAREN_OPEN, CT_FUNC_VAR, false);
 
-#ifdef DEBUG
-            LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-            LOG_FMT(LFCN, "%s: paren open @ %zu:%zu\n",
-                    __func__, paren_open->orig_line, paren_open->orig_col);
+            LOG_FMT(LFCN, "%s(%d): paren open @ orig_line %zu, orig_col %zu\n",
+                    __func__, __LINE__, paren_open->orig_line, paren_open->orig_col);
          }
          else
          {
-#ifdef DEBUG
-            LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-            LOG_FMT(LFCN, "%s: [%zu/%zu] function type, changing [%s] into a type\n",
-                    __func__, pc->orig_line, pc->orig_col, pc->text());
+            LOG_FMT(LFCN, "%s(%d): orig_line is %zu, orig_col is %zu, function type, changing '%s' into a type\n",
+                    __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text());
             if (tmp2)
             {
                set_chunk_type(tmp2, CT_FUNC_TYPE);
@@ -4036,27 +4160,22 @@ static void mark_function(chunk_t *pc)
          return;
       }
 
-#ifdef DEBUG
-      LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-      LOG_FMT(LFCN, "%s: chained function calls? [%zu.%zu] [%s]\n",
-              __func__, pc->orig_line, pc->orig_col, pc->text());
+      D_LOG_FMT(LFCN, "%s(%d): ", __func__, __LINE__);
+      LOG_FMT(LFCN, "chained function calls? [%zu.%zu] [%s]\n",
+              pc->orig_line, pc->orig_col, pc->text());
    }
 
    // Assume it is a function call if not already labeled
    if (pc->type == CT_FUNCTION)
    {
-#ifdef DEBUG
-      LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-      LOG_FMT(LFCN, "%s: examine [%zu.%zu] [%s], type %s\n",
-              __func__, pc->orig_line, pc->orig_col, pc->text(), get_token_name(pc->type));
+      LOG_FMT(LFCN, "%s(%d): examine: orig_line is %zu, orig_col is %zu, text() '%s', type is %s\n",
+              __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(), get_token_name(pc->type));
       // look for an assigment. Issue 575
       chunk_t *temp = chunk_get_next_type(pc, CT_ASSIGN, pc->level);
       if (temp != nullptr)
       {
-         LOG_FMT(LFCN, "%s: assigment found [%zu.%zu] [%s]\n",
-                 __func__, temp->orig_line, temp->orig_col, temp->text());
+         LOG_FMT(LFCN, "%s(%d): assigment found, orig_line is %zu, orig_col is %zu, text() '%s'\n",
+                 __func__, __LINE__, temp->orig_line, temp->orig_col, temp->text());
          set_chunk_type(pc, CT_FUNC_CALL);
       }
       else
@@ -4083,7 +4202,7 @@ static void mark_function(chunk_t *pc)
          prev  = chunk_get_prev_ncnlnp(prev);
       }
 
-      if (prev != nullptr && prev->type == CT_DC_MEMBER)
+      if (chunk_is_token(prev, CT_DC_MEMBER))
       {
          prev = chunk_get_prev_ncnlnp(prev);
          // LOG_FMT(LSYS, "%s: prev1 = %s (%s)\n", __func__,
@@ -4099,10 +4218,8 @@ static void mark_function(chunk_t *pc)
             if (pc->str.equals(prev->str))
             {
                set_chunk_type(pc, CT_FUNC_CLASS_DEF);
-#ifdef DEBUG
-               LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-               LOG_FMT(LFCN, "(%d) %zu:%zu - FOUND %sSTRUCTOR for %s[%s]\n", __LINE__,
+               LOG_FMT(LFCN, "%s(%d): %zu:%zu - FOUND %sSTRUCTOR for %s[%s]\n",
+                       __func__, __LINE__,
                        prev->orig_line, prev->orig_col,
                        (destr != NULL) ? "DE" : "CON",
                        prev->text(), get_token_name(prev->type));
@@ -4128,13 +4245,17 @@ static void mark_function(chunk_t *pc)
    {
       bool isa_def  = false;
       bool hit_star = false;
-#ifdef DEBUG
-      LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-      LOG_FMT(LFCN, "  Checking func call: prev=%s", (prev == NULL) ? "<null>" : get_token_name(prev->type));
-#ifdef DEBUG
-      LOG_FMT(LFCN, "\n");
-#endif
+      D_LOG_FMT(LFCN, "%s(%d):", __func__, __LINE__);
+      if (prev == NULL)
+      {
+         LOG_FMT(LFCN, "  Checking func call: prev->type is NULL");
+      }
+      else
+      {
+         LOG_FMT(LFCN, "  Checking func call: prev->text() '%s', prev->type is %s",
+                 prev->text(), get_token_name(prev->type));
+      }
+      D_LOG_FMT(LFCN, "\n");
 
       // if (!chunk_ends_type(prev))
       // {
@@ -4161,6 +4282,14 @@ static void mark_function(chunk_t *pc)
        */
       while (prev != nullptr)
       {
+         D_LOG_FMT(LFCN, "%s(%d): next step with: ", __func__, __LINE__);
+         LOG_FMT(LFCN, "orig_line is %zu, orig_col is %zu, text() '%s'\n",
+                 prev->orig_line, prev->orig_col, prev->text());
+
+         if (pc->parent_type == CT_FIXED)
+         {
+            isa_def = true;
+         }
          if (prev->flags & PCF_IN_PREPROC)
          {
             prev = chunk_get_prev_ncnlnp(prev);
@@ -4178,52 +4307,89 @@ static void mark_function(chunk_t *pc)
          // skip const(TYPE)
          if (prev->type == CT_PAREN_CLOSE && prev->parent_type == CT_D_CAST)
          {
-#ifdef DEBUG
-            LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+            D_LOG_FMT(LFCN, "%s(%d):", __func__, __LINE__);
             LOG_FMT(LFCN, " --> For sure a prototype or definition\n");
             isa_def = true;
             break;
          }
 
-         // Skip the word/type before the '.' or '::'
+         if (prev->parent_type == CT_DECLSPEC)  // Issue 1289
+         {
+            prev = chunk_skip_to_match_rev(prev);
+            prev = chunk_get_prev(prev);
+            if (prev->type == CT_DECLSPEC)
+            {
+               prev = chunk_get_prev(prev);
+            }
+         }
+
+         // if it was determined that this could be a function definition
+         // but one of the preceding tokens is a CT_MEMBER than this is not a
+         // fcn def, issue #1466
+         if (isa_def && prev->type == CT_MEMBER)
+         {
+            isa_def = false;
+         }
+
+         // get first chunk before: A::B::pc | this.B.pc | this->B->pc
          if (prev->type == CT_DC_MEMBER || prev->type == CT_MEMBER)
          {
-            prev = chunk_get_prev_ncnlnp(prev);
-            if (  prev == nullptr
-               || (  prev->type != CT_WORD
-                  && prev->type != CT_TYPE
-                  && prev->type != CT_THIS))
+            bool do_break = false;
+            while (  prev != nullptr
+                  && (  prev->type == CT_TYPE
+                     || prev->type == CT_DC_MEMBER
+                     || prev->type == CT_MEMBER))
             {
-#ifdef DEBUG
-               LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-               LOG_FMT(LFCN, " --? Skipped MEMBER and landed on %s\n",
-                       (prev == NULL) ? "<null>" : get_token_name(prev->type));
-               set_chunk_type(pc, CT_FUNC_CALL);
-               isa_def = false;
+               prev = chunk_get_prev_ncnlnp(prev);
+               if (  prev == nullptr
+                  || (  prev->type != CT_WORD
+                     && prev->type != CT_TYPE
+                     && prev->type != CT_THIS))
+               {
+                  D_LOG_FMT(LFCN, "%s(%d):", __func__, __LINE__);
+                  LOG_FMT(LFCN, " --? skipped MEMBER and landed on %s\n",
+                          (prev == NULL) ? "<null>" : get_token_name(prev->type));
+
+                  set_chunk_type(pc, CT_FUNC_CALL);
+                  isa_def  = false;
+                  do_break = true;
+                  break;
+               }
+
+               D_LOG_FMT(LFCN, "%s(%d):", __func__, __LINE__);
+               LOG_FMT(LFCN, " <skip '%s'>", prev->text());
+               D_LOG_FMT(LFCN, "\n");
+
+               // Issue #1112
+               prev = chunk_get_prev_ncnlnpnd(prev);
+               if (prev == nullptr)
+               {
+                  LOG_FMT(LFCN, "nullptr\n");
+               }
+               else
+               {
+                  LOG_FMT(LFCN, "orig_line is %zu, orig_col is %zu, text() '%s'\n",
+                          prev->orig_line, prev->orig_col, prev->text());
+               }
+            }
+            if (do_break)
+            {
                break;
             }
-            LOG_FMT(LFCN, " <skip %s>", prev->text());
-            prev = chunk_get_prev_ncnlnp(prev);
             continue;
          }
 
-         // If we are on a TYPE or WORD, then we must be on a proto or def
+         // If we are on a TYPE or WORD, then this could be a proto or def
          if (prev->type == CT_TYPE || prev->type == CT_WORD)
          {
             if (!hit_star)
             {
-#ifdef DEBUG
-               LOG_FMT(LFCN, "\n(%d) ", __LINE__);
-#endif
+               D_LOG_FMT(LFCN, "%s(%d) ", __func__, __LINE__);
                LOG_FMT(LFCN, " --> For sure a prototype or definition\n");
                isa_def = true;
                break;
             }
-#ifdef DEBUG
-            LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+            D_LOG_FMT(LFCN, "%s(%d) ", __func__, __LINE__);
             LOG_FMT(LFCN, " --> maybe a proto/def\n");
             isa_def = true;
          }
@@ -4241,19 +4407,18 @@ static void mark_function(chunk_t *pc)
             && prev->type != CT_WORD
             && !chunk_is_ptr_operator(prev))
          {
-#ifdef DEBUG
-            LOG_FMT(LFCN, "\n(%d) ", __LINE__);
-#endif
+            D_LOG_FMT(LFCN, "%s(%d) ", __func__, __LINE__);
             LOG_FMT(LFCN, " --> Stopping on %s [%s]\n",
                     prev->text(), get_token_name(prev->type));
             // certain tokens are unlikely to precede a prototype or definition
             if (  prev->type == CT_ARITH
                || prev->type == CT_ASSIGN
                || prev->type == CT_COMMA
-               || prev->type == CT_STRING
+               || (prev->type == CT_STRING && prev->parent_type != CT_EXTERN)  // fixes issue 1259
                || prev->type == CT_STRING_MULTI
                || prev->type == CT_NUMBER
-               || prev->type == CT_NUMBER_FP)
+               || prev->type == CT_NUMBER_FP
+               || prev->type == CT_FPAREN_OPEN) // issue #1464
             {
                isa_def = false;
             }
@@ -4280,20 +4445,39 @@ static void mark_function(chunk_t *pc)
             || prev->type == CT_ASSIGN
             || prev->type == CT_RETURN))
       {
-#ifdef DEBUG
-         LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+         D_LOG_FMT(LFCN, "%s(%d):", __func__, __LINE__);
          LOG_FMT(LFCN, " -- overriding DEF due to %s [%s]\n",
                  prev->text(), get_token_name(prev->type));
          isa_def = false;
       }
+
+      // Fixes issue #1266, identification of a tuple return type in CS.
+      if (  !isa_def
+         && prev != nullptr
+         && prev->type == CT_PAREN_CLOSE
+         && chunk_get_next_ncnl(prev) == pc)
+      {
+         tmp = chunk_skip_to_match_rev(prev);
+         while (tmp != prev)
+         {
+            if (tmp->type == CT_COMMA && tmp->level == prev->level + 1)
+            {
+#ifdef DEBUG
+               LOG_FMT(LFCN, "%s(%d):", __func__, __LINE__);
+#endif
+               LOG_FMT(LFCN, " -- overriding call due to tuple return type -- %s [%s]\n",
+                       prev->text(), get_token_name(prev->type));
+               isa_def = true;
+               break;
+            }
+            tmp = chunk_get_next_ncnl(tmp);
+         }
+      }
       if (isa_def)
       {
          set_chunk_type(pc, CT_FUNC_DEF);
-#ifdef DEBUG
-         LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
-         LOG_FMT(LFCN, "%s: '%s' is FCN_DEF:", __func__, pc->text());
+         D_LOG_FMT(LFCN, "%s(%d):", __func__, __LINE__);
+         LOG_FMT(LFCN, " '%s' is FCN_DEF:", pc->text());
          if (prev == nullptr)
          {
             prev = chunk_get_head();
@@ -4311,16 +4495,13 @@ static void mark_function(chunk_t *pc)
 
    if (pc->type != CT_FUNC_DEF)
    {
-#ifdef DEBUG
-      LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+      D_LOG_FMT(LFCN, "%s(%d): ", __func__, __LINE__);
       LOG_FMT(LFCN, "  Detected %s '%s' on line %zu col %zu\n",
               get_token_name(pc->type),
               pc->text(), pc->orig_line, pc->orig_col);
 
       tmp = flag_parens(next, PCF_IN_FCN_CALL, CT_FPAREN_OPEN, CT_FUNC_CALL, false);
-      if (  tmp
-         && tmp->type == CT_BRACE_OPEN
+      if (  chunk_is_token(tmp, CT_BRACE_OPEN)
          && tmp->parent_type != CT_DOUBLE_BRACE)
       {
          set_paren_parent(tmp, pc->type);
@@ -4361,9 +4542,7 @@ static void mark_function(chunk_t *pc)
             // Set the parent for the semicolon for later
             semi = tmp;
             set_chunk_type(pc, CT_FUNC_PROTO);
-#ifdef DEBUG
-            LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+            D_LOG_FMT(LFCN, "%s(%d): ", __func__, __LINE__);
             LOG_FMT(LFCN, "  2) Marked [%s] as FUNC_PROTO on line %zu col %zu\n",
                     pc->text(), pc->orig_line, pc->orig_col);
             break;
@@ -4371,9 +4550,7 @@ static void mark_function(chunk_t *pc)
          else if (pc->type == CT_COMMA)
          {
             set_chunk_type(pc, CT_FUNC_CTOR_VAR);
-#ifdef DEBUG
-            LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+            D_LOG_FMT(LFCN, "%s(%d): ", __func__, __LINE__);
             LOG_FMT(LFCN, "  2) Marked [%s] as FUNC_CTOR_VAR on line %zu col %zu\n",
                     pc->text(), pc->orig_line, pc->orig_col);
             break;
@@ -4394,11 +4571,9 @@ static void mark_function(chunk_t *pc)
       && pc->type == CT_FUNC_PROTO
       && pc->parent_type != CT_OPERATOR)
    {
-#ifdef DEBUG
-      LOG_FMT(LFPARAM, "(%d) ", __LINE__);
-#endif
-      LOG_FMT(LFPARAM, "%s :: checking '%s' for constructor variable %s %s\n",
-              __func__, pc->text(),
+      D_LOG_FMT(LFPARAM, "%s(%d):", __func__, __LINE__);
+      LOG_FMT(LFPARAM, "  checking '%s' for constructor variable %s %s\n",
+              pc->text(),
               get_token_name(paren_open->type),
               get_token_name(paren_close->type));
 
@@ -4437,9 +4612,7 @@ static void mark_function(chunk_t *pc)
       if (!is_param)
       {
          set_chunk_type(pc, CT_FUNC_CTOR_VAR);
-#ifdef DEBUG
-         LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+         D_LOG_FMT(LFCN, "%s(%d): ", __func__, __LINE__);
          LOG_FMT(LFCN, "  3) Marked [%s] as FUNC_CTOR_VAR on line %zu col %zu\n",
                  pc->text(), pc->orig_line, pc->orig_col);
       }
@@ -4462,9 +4635,7 @@ static void mark_function(chunk_t *pc)
                   && p_op->parent_type != CT_NAMESPACE)
                {
                   set_chunk_type(pc, CT_FUNC_CTOR_VAR);
-#ifdef DEBUG
-                  LOG_FMT(LFCN, "(%d) ", __LINE__);
-#endif
+                  D_LOG_FMT(LFCN, "%s(%d) ", __func__, __LINE__);
                   LOG_FMT(LFCN, "  4) Marked [%s] as FUNC_CTOR_VAR on line %zu col %zu\n",
                           pc->text(), pc->orig_line, pc->orig_col);
                }
@@ -4499,6 +4670,22 @@ static void mark_function(chunk_t *pc)
    fix_fcn_def_params(next);
    mark_function_return_type(pc, chunk_get_prev_ncnl(pc), pc->type);
 
+   /* mark C# where chunk */
+   if (  (cpd.lang_flags & LANG_CS)
+      && ((pc->type == CT_FUNC_DEF) || (pc->type == CT_FUNC_PROTO)))
+   {
+      tmp = chunk_get_next_ncnl(paren_close);
+      int in_where_spec_flags = 0;
+      while (  (tmp != NULL)
+            && (tmp->type != CT_BRACE_OPEN) && (tmp->type != CT_SEMICOLON))
+      {
+         mark_where_chunk(tmp, pc->type, tmp->flags | in_where_spec_flags);
+         in_where_spec_flags = tmp->flags & PCF_IN_WHERE_SPEC;
+
+         tmp = chunk_get_next_ncnl(tmp);
+      }
+   }
+
    // Find the brace pair and set the parent
    if (pc->type == CT_FUNC_DEF)
    {
@@ -4513,7 +4700,7 @@ static void mark_function(chunk_t *pc)
          }
          tmp = chunk_get_next_ncnl(tmp);
       }
-      if (tmp != nullptr && tmp->type == CT_BRACE_OPEN)
+      if (chunk_is_token(tmp, CT_BRACE_OPEN))
       {
          set_chunk_parent(tmp, CT_FUNC_DEF);
          tmp = chunk_skip_to_match(tmp);
@@ -4543,8 +4730,8 @@ static void mark_cpp_constructor(chunk_t *pc)
       is_destr = true;
    }
 
-   LOG_FMT(LFTOR, "(%d) %zu:%zu FOUND %sSTRUCTOR for %s[%s] prev=%s[%s]",
-           __LINE__, pc->orig_line, pc->orig_col,
+   LOG_FMT(LFTOR, "%s(%d): orig_line is %zu, orig_col is %zu, FOUND %sSTRUCTOR for '%s'[%s] prev '%s'[%s]",
+           __func__, __LINE__, pc->orig_line, pc->orig_col,
            is_destr ? "DE" : "CON",
            pc->text(), get_token_name(pc->type),
            tmp->text(), get_token_name(tmp->type));
@@ -4553,7 +4740,7 @@ static void mark_cpp_constructor(chunk_t *pc)
    if (!chunk_is_str(paren_open, "(", 1))
    {
       LOG_FMT(LWARN, "%s:%zu Expected '(', got: [%s]\n",
-              cpd.filename, paren_open->orig_line,
+              cpd.filename.c_str(), paren_open->orig_line,
               paren_open->text());
       return;
    }
@@ -4562,13 +4749,13 @@ static void mark_cpp_constructor(chunk_t *pc)
    fix_fcn_def_params(paren_open);
    after = flag_parens(paren_open, PCF_IN_FCN_CALL, CT_FPAREN_OPEN, CT_FUNC_CLASS_PROTO, false);
 
-   LOG_FMT(LFTOR, "[%s]\n", after->text());
+   LOG_FMT(LFTOR, "%s(%d): text() '%s'\n", __func__, __LINE__, after->text());
 
    // Scan until the brace open, mark everything
    tmp = paren_open;
    bool hit_colon = false;
    while (  tmp != nullptr
-         && tmp->type != CT_BRACE_OPEN
+         && (tmp->type != CT_BRACE_OPEN || tmp->level != paren_open->level)
          && !chunk_is_semicolon(tmp))
    {
       chunk_flags_set(tmp, PCF_IN_CONST_ARGS);
@@ -4601,11 +4788,48 @@ static void mark_cpp_constructor(chunk_t *pc)
       {
          set_chunk_parent(tmp, CT_FUNC_CLASS_PROTO);
          set_chunk_type(pc, CT_FUNC_CLASS_PROTO);
-         LOG_FMT(LFCN, "  2) Marked [%s] as FUNC_CLASS_PROTO on line %zu col %zu\n",
-                 pc->text(), pc->orig_line, pc->orig_col);
+         LOG_FMT(LFCN, "%s(%d):  2) Marked '%s' as FUNC_CLASS_PROTO on orig_line %zu, orig_col %zu\n",
+                 __func__, __LINE__, pc->text(), pc->orig_line, pc->orig_col);
       }
    }
 } // mark_cpp_constructor
+
+
+static UINT64 mark_where_chunk(chunk_t *pc, c_token_t parent_type, UINT64 flags)
+{
+   /* TODO: should have options to control spacing around the ':' as well as newline ability for the
+    * constraint clauses (should it break up a 'where A : B where C : D' on the same line? wrap? etc.) */
+
+   if (pc->type == CT_WHERE)
+   {
+      set_chunk_type(pc, CT_WHERE_SPEC);
+      set_chunk_parent(pc, parent_type);
+      flags |= PCF_IN_WHERE_SPEC;
+      LOG_FMT(LFTOR, "%s: where-spec on line %zu\n",
+              __func__, pc->orig_line);
+   }
+   else if (flags & PCF_IN_WHERE_SPEC)
+   {
+      if (chunk_is_str(pc, ":", 1))
+      {
+         set_chunk_type(pc, CT_WHERE_COLON);
+         LOG_FMT(LFTOR, "%s: where-spec colon on line %zu\n",
+                 __func__, pc->orig_line);
+      }
+      else if ((pc->type == CT_STRUCT) || (pc->type == CT_CLASS))
+      {
+         /* class/struct inside of a where-clause confuses parser for indentation; set it as a word so it looks like the rest */
+         set_chunk_type(pc, CT_WORD);
+      }
+   }
+
+   if (flags & PCF_IN_WHERE_SPEC)
+   {
+      pc->flags |= PCF_IN_WHERE_SPEC;
+   }
+
+   return(flags);
+}
 
 
 static void mark_class_ctor(chunk_t *start)
@@ -4613,6 +4837,15 @@ static void mark_class_ctor(chunk_t *start)
    LOG_FUNC_ENTRY();
 
    chunk_t *pclass = chunk_get_next_ncnl(start, scope_e::PREPROC);
+   if (chunk_is_token(pclass, CT_DECLSPEC))  // Issue 1289
+   {
+      pclass = chunk_get_next_ncnl(pclass);
+      if (chunk_is_token(pclass, CT_PAREN_OPEN))
+      {
+         pclass = chunk_get_next_ncnl(chunk_skip_to_match(pclass));
+      }
+   }
+
    if (  pclass == nullptr
       || (pclass->type != CT_TYPE && pclass->type != CT_WORD))
    {
@@ -4634,8 +4867,8 @@ static void mark_class_ctor(chunk_t *start)
 
    if (pc == nullptr)
    {
-      LOG_FMT(LFTOR, "%s: Called on %s on line %zu. Bailed on NULL\n",
-              __func__, pclass->text(), pclass->orig_line);
+      LOG_FMT(LFTOR, "%s(%d): Called on %s on orig_line %zu. Bailed on NULL\n",
+              __func__, __LINE__, pclass->text(), pclass->orig_line);
       return;
    }
 
@@ -4643,21 +4876,18 @@ static void mark_class_ctor(chunk_t *start)
    ChunkStack cs;
    cs.Push_Back(pclass);
 
-   LOG_FMT(LFTOR, "%s: Called on %s on line %zu (next='%s')\n",
-           __func__, pclass->text(), pclass->orig_line, pc->text());
+   LOG_FMT(LFTOR, "%s(%d): Called on %s on orig_line %zu (next='%s')\n",
+           __func__, __LINE__, pclass->text(), pclass->orig_line, pc->text());
 
    // detect D template class: "class foo(x) { ... }"
-   if (next != nullptr)              // Coverity CID 76004
+   if ((cpd.lang_flags & LANG_D) && chunk_is_token(next, CT_PAREN_OPEN))              // Coverity CID 76004
    {
-      if ((cpd.lang_flags & LANG_D) && next->type == CT_PAREN_OPEN)
+      set_chunk_parent(next, CT_TEMPLATE);
+
+      next = get_d_template_types(cs, next);
+      if (chunk_is_token(next, CT_PAREN_CLOSE))
       {
          set_chunk_parent(next, CT_TEMPLATE);
-
-         next = get_d_template_types(cs, next);
-         if (next && next->type == CT_PAREN_CLOSE)
-         {
-            set_chunk_parent(next, CT_TEMPLATE);
-         }
       }
    }
 
@@ -4667,18 +4897,20 @@ static void mark_class_ctor(chunk_t *start)
    {
       LOG_FMT(LFTOR, " [%s]", pc->text());
 
-      if (chunk_is_str(pc, ":", 1))
+      flags = mark_where_chunk(pc, start->type, flags);
+
+      if (!(flags & PCF_IN_WHERE_SPEC) && chunk_is_str(pc, ":", 1))
       {
          set_chunk_type(pc, CT_CLASS_COLON);
          flags |= PCF_IN_CLASS_BASE;
-         LOG_FMT(LFTOR, "%s: class colon on line %zu\n",
-                 __func__, pc->orig_line);
+         LOG_FMT(LFTOR, "%s(%d): class colon on line %zu\n",
+                 __func__, __LINE__, pc->orig_line);
       }
 
       if (chunk_is_semicolon(pc))
       {
-         LOG_FMT(LFTOR, "%s: bailed on semicolon on line %zu\n",
-                 __func__, pc->orig_line);
+         LOG_FMT(LFTOR, "%s(%d): bailed on semicolon on line %zu\n",
+                 __func__, __LINE__, pc->orig_line);
          return;
       }
       chunk_flags_set(pc, flags);
@@ -4687,11 +4919,12 @@ static void mark_class_ctor(chunk_t *start)
 
    if (pc == nullptr)
    {
-      LOG_FMT(LFTOR, "%s: bailed on NULL\n", __func__);
+      LOG_FMT(LFTOR, "%s(%d): bailed on NULL\n", __func__, __LINE__);
       return;
    }
 
    set_paren_parent(pc, start->type);
+   chunk_flags_set(pc, PCF_IN_CLASS);
 
    pc = chunk_get_next_ncnl(pc, scope_e::PREPROC);
    while (pc != nullptr)
@@ -4708,9 +4941,9 @@ static void mark_class_ctor(chunk_t *start)
 
       if (pc->type == CT_BRACE_CLOSE && pc->brace_level < level)
       {
-         LOG_FMT(LFTOR, "%s: %zu] Hit brace close\n", __func__, pc->orig_line);
+         LOG_FMT(LFTOR, "%s(%d): %zu] Hit brace close\n", __func__, __LINE__, pc->orig_line);
          pc = chunk_get_next_ncnl(pc, scope_e::PREPROC);
-         if (pc && pc->type == CT_SEMICOLON)
+         if (chunk_is_token(pc, CT_SEMICOLON))
          {
             set_chunk_parent(pc, start->type);
          }
@@ -4720,12 +4953,16 @@ static void mark_class_ctor(chunk_t *start)
       next = chunk_get_next_ncnl(pc, scope_e::PREPROC);
       if (chunkstack_match(cs, pc))
       {
+         // Issue #1333 Formatter removes semicolon after variable initializer at class level(C#)
+         // if previous chunk is 'new' operator it is variable initializer not a CLASS_FUNC_DEF.
+         chunk_t *prev = chunk_get_prev_ncnl(pc, scope_e::PREPROC);
          // Issue #1003, next->type should not be CT_FPAREN_OPEN
-         if (next != nullptr && next->type == CT_PAREN_OPEN)
+         if (  prev != nullptr && prev->type != CT_NEW
+            && next != nullptr && next->type == CT_PAREN_OPEN)
          {
             set_chunk_type(pc, CT_FUNC_CLASS_DEF);
-            LOG_FMT(LFTOR, "%s(%d): type is %s, orig_line is %zu, orig_col is %zu, Marked CTor/DTor %s\n",
-                    __func__, __LINE__, get_token_name(pc->type), pc->orig_line, pc->orig_col, pc->text());
+            LOG_FMT(LFTOR, "%s(%d): orig_line is %zu, orig_col is %zu, type is %s, Marked CTor/DTor text() '%s'\n",
+                    __func__, __LINE__, pc->orig_line, pc->orig_col, get_token_name(pc->type), pc->text());
             mark_cpp_constructor(pc);
          }
          else
@@ -4998,6 +5235,19 @@ static void handle_cpp_lambda(chunk_t *sq_o)
 
    chunk_t *ret = nullptr;
 
+   // abort if type of the previous token is not contained in this whitelist
+   chunk_t *prev = chunk_get_prev_ncnl(sq_o);
+   if (  prev == nullptr
+      || (  prev->type != CT_ASSIGN
+         && prev->type != CT_COMMA
+         && prev->type != CT_FPAREN_OPEN
+         && prev->type != CT_SQUARE_OPEN
+         && prev->type != CT_BRACE_OPEN
+         && prev->type != CT_RETURN))
+   {
+      return;
+   }
+
    chunk_t *sq_c = sq_o; // assuming '[]'
    if (sq_o->type == CT_SQUARE_OPEN)
    {
@@ -5009,27 +5259,32 @@ static void handle_cpp_lambda(chunk_t *sq_o)
       }
    }
 
-   // Make sure a '(' is next
+   // lambda-declarator '( params )' is optional
    chunk_t *pa_o = chunk_get_next_ncnl(sq_c);
-   if (!pa_o || pa_o->type != CT_PAREN_OPEN)
+   if (!pa_o)
    {
       return;
    }
-   // and now find the ')'
-   chunk_t *pa_c = chunk_skip_to_match(pa_o);
-   if (!pa_c)
+   chunk_t *pa_c = nullptr;
+   if (pa_o->type == CT_PAREN_OPEN)
    {
-      return;
+      // and now find the ')'
+      pa_c = chunk_skip_to_match(pa_o);
+      if (!pa_c)
+      {
+         return;
+      }
    }
 
-   // Check if keyword 'mutable' is before '->'
-   chunk_t *br_o = chunk_get_next_ncnl(pa_c);
+   // Check for 'mutable' keyword: '[]() mutable {}' or []() mutable -> ret {}
+   chunk_t *br_o = pa_c ? chunk_get_next_ncnl(pa_c) : pa_o;
    if (chunk_is_str(br_o, "mutable", 7))
    {
       br_o = chunk_get_next_ncnl(br_o);
    }
+   //TODO: also check for exception and attribute between [] ... {}
 
-   // Make sure a '{' or '->' is next
+   // skip possible arrow syntax: '-> ret'
    if (chunk_is_str(br_o, "->", 2))
    {
       ret = br_o;
@@ -5074,10 +5329,13 @@ static void handle_cpp_lambda(chunk_t *sq_o)
    }
    set_chunk_parent(sq_o, CT_CPP_LAMBDA);
    set_chunk_parent(sq_c, CT_CPP_LAMBDA);
-   set_chunk_type(pa_o, CT_FPAREN_OPEN);
-   set_chunk_parent(pa_o, CT_CPP_LAMBDA);
-   set_chunk_type(pa_c, CT_FPAREN_CLOSE);
-   set_chunk_parent(pa_c, CT_CPP_LAMBDA);
+   if (pa_c)
+   {
+      set_chunk_type(pa_o, CT_FPAREN_OPEN);
+      set_chunk_parent(pa_o, CT_CPP_LAMBDA);
+      set_chunk_type(pa_c, CT_FPAREN_CLOSE);
+      set_chunk_parent(pa_c, CT_CPP_LAMBDA);
+   }
    set_chunk_parent(br_o, CT_CPP_LAMBDA);
    set_chunk_parent(br_c, CT_CPP_LAMBDA);
 
@@ -5092,7 +5350,10 @@ static void handle_cpp_lambda(chunk_t *sq_o)
       }
    }
 
-   fix_fcn_def_params(pa_o);
+   if (pa_c)
+   {
+      fix_fcn_def_params(pa_o);
+   }
 } // handle_cpp_lambda
 
 
@@ -5187,10 +5448,10 @@ static void handle_d_template(chunk_t *pc)
          set_chunk_type(tmp, CT_TYPE);
       }
    }
-   if (tmp->type != CT_BRACE_CLOSE)
-   {
-      // TODO: log an error, expected '}'
-   }
+//   if (!chunk_is_token(tmp, CT_BRACE_CLOSE))
+//   {
+//      // TODO: log an error, expected '}'
+//   }
    set_chunk_parent(tmp, CT_TEMPLATE);
 } // handle_d_template
 
@@ -5208,8 +5469,8 @@ static void mark_template_func(chunk_t *pc, chunk_t *pc_next)
       {
          if (angle_close->flags & PCF_IN_FCN_CALL)
          {
-            LOG_FMT(LTEMPFUNC, "%s: marking '%s' in line %zu as a FUNC_CALL\n",
-                    __func__, pc->text(), pc->orig_line);
+            LOG_FMT(LTEMPFUNC, "%s(%d): marking '%s' in line %zu as a FUNC_CALL\n",
+                    __func__, __LINE__, pc->text(), pc->orig_line);
             set_chunk_type(pc, CT_FUNC_CALL);
             flag_parens(after, PCF_IN_FCN_CALL, CT_FPAREN_OPEN, CT_FUNC_CALL, false);
          }
@@ -5223,8 +5484,8 @@ static void mark_template_func(chunk_t *pc, chunk_t *pc_next)
              *   std::pair<int, double>(*it, double(*it) + 1.0));
              */
 
-            LOG_FMT(LTEMPFUNC, "%s: marking '%s' in line %zu as a FUNC_CALL 2\n",
-                    __func__, pc->text(), pc->orig_line);
+            LOG_FMT(LTEMPFUNC, "%s(%d): marking '%s' in line %zu as a FUNC_CALL 2\n",
+                    __func__, __LINE__, pc->text(), pc->orig_line);
             // its a function!!!
             set_chunk_type(pc, CT_FUNC_CALL);
             mark_function(pc);
@@ -5278,7 +5539,7 @@ static void mark_exec_sql(chunk_t *pc)
 
 chunk_t *skip_template_next(chunk_t *ang_open)
 {
-   if (ang_open != nullptr && ang_open->type == CT_ANGLE_OPEN)
+   if (chunk_is_token(ang_open, CT_ANGLE_OPEN))
    {
       chunk_t *pc = chunk_get_next_type(ang_open, CT_ANGLE_CLOSE, ang_open->level);
       return(chunk_get_next_ncnl(pc));
@@ -5289,7 +5550,7 @@ chunk_t *skip_template_next(chunk_t *ang_open)
 
 chunk_t *skip_template_prev(chunk_t *ang_close)
 {
-   if (ang_close != nullptr && ang_close->type == CT_ANGLE_CLOSE)
+   if (chunk_is_token(ang_close, CT_ANGLE_CLOSE))
    {
       chunk_t *pc = chunk_get_prev_type(ang_close, CT_ANGLE_OPEN, ang_close->level);
       return(chunk_get_prev_ncnl(pc));
@@ -5311,10 +5572,10 @@ chunk_t *skip_tsquare_next(chunk_t *ary_def)
 
 chunk_t *skip_attribute_next(chunk_t *attr)
 {
-   if (attr != nullptr && attr->type == CT_ATTRIBUTE)
+   if (chunk_is_token(attr, CT_ATTRIBUTE))
    {
       chunk_t *pc = chunk_get_next(attr);
-      if (pc != nullptr && pc->type == CT_FPAREN_OPEN)
+      if (chunk_is_token(pc, CT_FPAREN_OPEN))
       {
          pc = chunk_get_next_type(attr, CT_FPAREN_CLOSE, attr->level);
          return(chunk_get_next_ncnl(pc));
@@ -5327,8 +5588,7 @@ chunk_t *skip_attribute_next(chunk_t *attr)
 
 chunk_t *skip_attribute_prev(chunk_t *fp_close)
 {
-   if (  fp_close != nullptr
-      && fp_close->type == CT_FPAREN_CLOSE
+   if (  chunk_is_token(fp_close, CT_FPAREN_CLOSE)
       && fp_close->parent_type == CT_ATTRIBUTE)
    {
       chunk_t *pc = chunk_get_prev_type(fp_close, CT_ATTRIBUTE, fp_close->level);
@@ -5354,8 +5614,8 @@ static void handle_oc_class(chunk_t *pc)
    int           generic_level = 0;     // level of depth of generic
    angle_state_e as            = angle_state_e::NONE;
 
-   LOG_FMT(LOCCLASS, "%s: start [%s] [%s] line %zu\n",
-           __func__, pc->text(), get_token_name(pc->parent_type), pc->orig_line);
+   LOG_FMT(LOCCLASS, "%s(%d): start [%s] [%s] line %zu\n",
+           __func__, __LINE__, pc->text(), get_token_name(pc->parent_type), pc->orig_line);
 
    if (pc->parent_type == CT_OC_PROTOCOL)
    {
@@ -5363,7 +5623,7 @@ static void handle_oc_class(chunk_t *pc)
       if (chunk_is_semicolon(tmp))
       {
          set_chunk_parent(tmp, pc->parent_type);
-         LOG_FMT(LOCCLASS, "%s:   bail on semicolon\n", __func__);
+         LOG_FMT(LOCCLASS, "%s(%d):   bail on semicolon\n", __func__, __LINE__);
          return;
       }
    }
@@ -5371,8 +5631,8 @@ static void handle_oc_class(chunk_t *pc)
    tmp = pc;
    while ((tmp = chunk_get_next_nnl(tmp)) != nullptr)
    {
-      LOG_FMT(LOCCLASS, "%s:       %zu [%s]\n",
-              __func__, tmp->orig_line, tmp->text());
+      LOG_FMT(LOCCLASS, "%s(%d):       orig_line is %zu, [%s]\n",
+              __func__, __LINE__, tmp->orig_line, tmp->text());
 
       if (tmp->type == CT_OC_END)
       {
@@ -5470,7 +5730,7 @@ static void handle_oc_class(chunk_t *pc)
       }
    }
 
-   if (tmp != nullptr && tmp->type == CT_BRACE_OPEN)
+   if (chunk_is_token(tmp, CT_BRACE_OPEN))
    {
       tmp = chunk_get_next_type(tmp, CT_BRACE_CLOSE, tmp->level);
       if (tmp != nullptr)
@@ -5498,17 +5758,39 @@ static void handle_oc_block_literal(chunk_t *pc)
     * block literal: '^ RTYPE ( ARGS ) { }'
     * RTYPE and ARGS are optional
     */
-   LOG_FMT(LOCBLK, "%s: block literal @ %zu:%zu\n", __func__, pc->orig_line, pc->orig_col);
+   LOG_FMT(LOCBLK, "%s(%d): block literal @ orig_line is %zu, orig_col is %zu\n",
+           __func__, __LINE__, pc->orig_line, pc->orig_col);
 
    chunk_t *apo = nullptr; // arg paren open
    chunk_t *bbo = nullptr; // block brace open
    chunk_t *bbc;           // block brace close
 
-   LOG_FMT(LOCBLK, "%s:  + scan", __func__);
+   LOG_FMT(LOCBLK, "%s(%d):  + scan", __func__, __LINE__);
    chunk_t *tmp;
    for (tmp = next; tmp; tmp = chunk_get_next_ncnl(tmp))
    {
-      LOG_FMT(LOCBLK, " %s", tmp->text());
+      /* handle '< protocol >' */
+      if (chunk_is_str(tmp, "<", 1))
+      {
+         chunk_t *ao = tmp;
+         chunk_t *ac = chunk_get_next_str(ao, ">", 1, ao->level);
+
+         if (ac)
+         {
+            set_chunk_type(ao, CT_ANGLE_OPEN);
+            set_chunk_parent(ao, CT_OC_PROTO_LIST);
+            set_chunk_type(ac, CT_ANGLE_CLOSE);
+            set_chunk_parent(ac, CT_OC_PROTO_LIST);
+            for (tmp = chunk_get_next(ao); tmp != ac; tmp = chunk_get_next(tmp))
+            {
+               tmp->level += 1;
+               set_chunk_parent(tmp, CT_OC_PROTO_LIST);
+            }
+         }
+         tmp = chunk_get_next_ncnl(ac);
+      }
+
+      LOG_FMT(LOCBLK, " '%s'", tmp->text());
       if (tmp->level < pc->level || tmp->type == CT_SEMICOLON)
       {
          LOG_FMT(LOCBLK, "[DONE]");
@@ -5550,7 +5832,7 @@ static void handle_oc_block_literal(chunk_t *pc)
       chunk_t *apc = chunk_skip_to_match(apo);  // arg parenthesis close
       if (chunk_is_paren_close(apc))
       {
-         LOG_FMT(LOCBLK, " -- marking parens @ %zu:%zu and %zu:%zu\n",
+         LOG_FMT(LOCBLK, " -- marking parens @ apo->orig_line is %zu, apo->orig_col is %zu and apc->orig_line is %zu, apc->orig_col is %zu\n",
                  apo->orig_line, apo->orig_col, apc->orig_line, apc->orig_col);
          flag_parens(apo, PCF_OC_ATYPE, CT_FPAREN_OPEN, CT_OC_BLOCK_EXPR, true);
          fix_fcn_def_params(apo);
@@ -5587,8 +5869,8 @@ static void handle_oc_block_type(chunk_t *pc)
 
    if (pc->flags & PCF_IN_TYPEDEF)
    {
-      LOG_FMT(LOCBLK, "%s: skip block type @ %zu:%zu -- in typedef\n",
-              __func__, pc->orig_line, pc->orig_col);
+      LOG_FMT(LOCBLK, "%s(%d): skip block type @ orig_line is %zu, orig_col is %zu, -- in typedef\n",
+              __func__, __LINE__, pc->orig_line, pc->orig_col);
       return;
    }
 
@@ -5636,8 +5918,8 @@ static void handle_oc_block_type(chunk_t *pc)
             set_chunk_type(nam, CT_FUNC_TYPE);
             pt = CT_FUNC_TYPE;
          }
-         LOG_FMT(LOCBLK, "%s: block type @ %zu:%zu (%s)[%s]\n",
-                 __func__, pc->orig_line, pc->orig_col, nam->text(), get_token_name(nam->type));
+         LOG_FMT(LOCBLK, "%s(%d): block type @ orig_line is %zu, orig_col is %zu, text() '%s'[%s]\n",
+                 __func__, __LINE__, pc->orig_line, pc->orig_col, nam->text(), get_token_name(nam->type));
          set_chunk_type(pc, CT_PTR_TYPE);
          set_chunk_parent(pc, pt);  //CT_OC_BLOCK_TYPE;
          set_chunk_type(tpo, CT_TPAREN_OPEN);
@@ -5719,7 +6001,8 @@ static void handle_oc_message_decl(chunk_t *pc)
    set_chunk_type(pc, CT_OC_SCOPE);
    set_chunk_parent(pc, pt);
 
-   LOG_FMT(LOCMSGD, "%s: %s @ %zu:%zu -", __func__, get_token_name(pt), pc->orig_line, pc->orig_col);
+   LOG_FMT(LOCMSGD, "%s(%d): %s @ orig_line is %zu, orig_col is %zu -",
+           __func__, __LINE__, get_token_name(pt), pc->orig_line, pc->orig_col);
 
    // format: -(TYPE) NAME [: (TYPE)NAME
 
@@ -5772,7 +6055,8 @@ static void handle_oc_message_decl(chunk_t *pc)
          tmp = handle_oc_md_type(pc, pt, PCF_OC_ATYPE, did_it);
          if (!did_it)
          {
-            LOG_FMT(LWARN, "%s: %zu:%zu expected type\n", __func__, pc->orig_line, pc->orig_col);
+            LOG_FMT(LWARN, "%s(%d): orig_line is %zu, orig_col is %zu expected type\n",
+                    __func__, __LINE__, pc->orig_line, pc->orig_col);
             break;
          }
          pc = tmp;
@@ -5861,7 +6145,7 @@ static void handle_oc_message_decl(chunk_t *pc)
    //   }
    //}
 
-   //if (tmp != nullptr && tmp->type == CT_BRACE_OPEN)
+   //if (chunk_is_token(tmp, CT_BRACE_OPEN))
    //{
    //   tmp = chunk_skip_to_match(tmp);
    //   if (tmp)
@@ -5889,7 +6173,8 @@ static void handle_oc_message_send(chunk_t *os)
       return;
    }
 
-   LOG_FMT(LOCMSG, "%s: line %zu, col %zu\n", __func__, os->orig_line, os->orig_col);
+   LOG_FMT(LOCMSG, "%s(%d): orig_line is %zu, orig_col is %zu\n",
+           __func__, __LINE__, os->orig_line, os->orig_col);
 
    chunk_t *tmp = chunk_get_next_ncnl(cs);
    if (chunk_is_semicolon(tmp))
@@ -5897,23 +6182,37 @@ static void handle_oc_message_send(chunk_t *os)
       set_chunk_parent(tmp, CT_OC_MSG);
    }
 
-   set_chunk_parent(os, CT_OC_MSG);
-   chunk_flags_set(os, PCF_IN_OC_MSG);
-   set_chunk_parent(cs, CT_OC_MSG);
-   chunk_flags_set(cs, PCF_IN_OC_MSG);
-
    // expect a word first thing or [...]
    tmp = chunk_get_next_ncnl(os);
-   if (tmp->type == CT_SQUARE_OPEN || tmp->type == CT_PAREN_OPEN)
+   if (  tmp->type == CT_SQUARE_OPEN || tmp->type == CT_PAREN_OPEN
+      || (tmp->type == CT_OC_AT))
    {
+      chunk_t *tt = chunk_get_next_ncnl(tmp);
+      if ((tmp->type == CT_OC_AT) && tt)
+      {
+         if (  (tt->type == CT_PAREN_OPEN)
+            || (tt->type == CT_BRACE_OPEN)
+            || (tt->type == CT_SQUARE_OPEN))
+         {
+            tmp = tt;
+         }
+         else
+         {
+            LOG_FMT(LOCMSG, "%s(%d): tmp->orig_line is %zu, tmp->orig_col is %zu, expected identifier, not '%s' [%s]\n",
+                    __func__, __LINE__, tmp->orig_line, tmp->orig_col,
+                    tmp->text(), get_token_name(tmp->type));
+            return;
+         }
+      }
       tmp = chunk_skip_to_match(tmp);
    }
    else if (  tmp->type != CT_WORD
            && tmp->type != CT_TYPE
+           && tmp->type != CT_THIS
            && tmp->type != CT_STRING)
    {
-      LOG_FMT(LOCMSG, "%s: %zu:%zu expected identifier, not '%s' [%s]\n",
-              __func__, tmp->orig_line, tmp->orig_col,
+      LOG_FMT(LOCMSG, "%s(%d): orig_line is %zu, orig_col is %zu, expected identifier, not '%s' [%s]\n",
+              __func__, __LINE__, tmp->orig_line, tmp->orig_col,
               tmp->text(), get_token_name(tmp->type));
       return;
    }
@@ -5930,6 +6229,11 @@ static void handle_oc_message_send(chunk_t *os)
          set_chunk_type(tmp, CT_OC_MSG_CLASS);
       }
    }
+
+   set_chunk_parent(os, CT_OC_MSG);
+   chunk_flags_set(os, PCF_IN_OC_MSG);
+   set_chunk_parent(cs, CT_OC_MSG);
+   chunk_flags_set(cs, PCF_IN_OC_MSG);
 
    // handle '< protocol >'
    tmp = chunk_get_next_ncnl(tmp);
@@ -5973,11 +6277,12 @@ static void handle_oc_message_send(chunk_t *os)
          else if (tmp->type == CT_SQUARE_OPEN)  // move past [collection[index]
          {
             chunk_t *tcs = chunk_get_next_ncnl(tmp);
-            while (tcs && tcs->level > tmp->level)
+            while (tcs != nullptr && tcs->level > tmp->level)
             {
                tcs = chunk_get_next_ncnl(tcs);
             }
-            if (tcs && tcs->type == CT_SQUARE_CLOSE)
+
+            if (chunk_is_token(tcs, CT_SQUARE_CLOSE))
             {
                tmp = chunk_get_next_ncnl(tcs);
             }
@@ -5991,6 +6296,12 @@ static void handle_oc_message_send(chunk_t *os)
             break;
          }
       }
+   }
+
+   // [(self.foo.bar) method]
+   if (chunk_is_paren_open(tmp))
+   {
+      tmp = chunk_get_next_ncnl(chunk_skip_to_match(tmp));
    }
 
    if (  tmp
@@ -6028,6 +6339,22 @@ static void handle_oc_message_send(chunk_t *os)
       prev = tmp;
    }
 } // handle_oc_message_send
+
+
+static void handle_oc_available(chunk_t *os)
+{
+   os = chunk_get_next(os);
+   while (os != nullptr)
+   {
+      c_token_t origType = os->type;
+      set_chunk_type(os, CT_OC_AVAILABLE_VALUE);
+      if (origType == CT_PAREN_CLOSE)
+      {
+         break;
+      }
+      os = chunk_get_next(os);
+   }
+}
 
 
 static void handle_oc_property_decl(chunk_t *os)
@@ -6117,7 +6444,7 @@ static void handle_oc_property_decl(chunk_t *os)
                   } while (  next
                           && next->type != CT_COMMA
                           && next->type != CT_PAREN_CLOSE);
-                  next = next->prev;
+                  next = chunk_get_prev(next);
                   if (next == nullptr)
                   {
                      break;
@@ -6289,13 +6616,13 @@ static void handle_cs_array_type(chunk_t *pc)
    chunk_t *prev;
 
    for (prev = chunk_get_prev(pc);
-        prev && prev->type == CT_COMMA;
+        chunk_is_token(prev, CT_COMMA);
         prev = chunk_get_prev(prev))
    {
       // empty
    }
 
-   if (prev && prev->type == CT_SQUARE_OPEN)
+   if (chunk_is_token(prev, CT_SQUARE_OPEN))
    {
       while (pc != prev)
       {
@@ -6319,14 +6646,13 @@ void remove_extra_returns(void)
          chunk_t *semi  = chunk_get_next_ncnl(pc);
          chunk_t *cl_br = chunk_get_next_ncnl(semi);
 
-         if (  semi != nullptr
-            && semi->type == CT_SEMICOLON
-            && cl_br != nullptr
-            && cl_br->type == CT_BRACE_CLOSE
+         if (  chunk_is_token(semi, CT_SEMICOLON)
+            && chunk_is_token(cl_br, CT_BRACE_CLOSE)
             && (  cl_br->parent_type == CT_FUNC_DEF
                || cl_br->parent_type == CT_FUNC_CLASS_DEF))
          {
-            LOG_FMT(LRMRETURN, "Removed 'return;' on line %zu\n", pc->orig_line);
+            LOG_FMT(LRMRETURN, "%s(%d): Removed 'return;' on orig_line %zu\n",
+                    __func__, __LINE__, pc->orig_line);
             chunk_del(pc);
             chunk_del(semi);
             pc = cl_br;
@@ -6353,10 +6679,9 @@ static void handle_wrap(chunk_t *pc)
                  cpd.settings[UO_sp_inside_fparen].a :
                  cpd.settings[UO_sp_inside_paren_cast].a;
 
-   if (  clp != nullptr
+   if (  chunk_is_token(clp, CT_PAREN_CLOSE)
       && opp->type == CT_PAREN_OPEN
-      && (name->type == CT_WORD || name->type == CT_TYPE)
-      && clp->type == CT_PAREN_CLOSE)
+      && (name->type == CT_WORD || name->type == CT_TYPE))
    {
       const char *psp = (pav & AV_ADD) ? " " : "";
       const char *fsp = (av & AV_ADD) ? " " : "";

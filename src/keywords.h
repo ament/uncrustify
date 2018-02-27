@@ -10,6 +10,10 @@
 
 #include "uncrustify_types.h"
 
+/**
+ * Initializes keywords table
+ */
+void init_keywords(void);
 
 /**
  * Loads the dynamic keywords from a file
@@ -47,7 +51,7 @@ void add_keyword(const char *tag, c_token_t type);
  *
  * @param tag        The tag (string)
  */
-void remove_keyword(const string &tag);
+void remove_keyword(const std::string &tag);
 
 
 void print_keywords(FILE *pfile);
