@@ -79,6 +79,7 @@ enum c_token_t
    CT_TYPE_CAST,           // static_cast<type>(exp)
    CT_TYPENAME,            // typename type
    CT_TEMPLATE,            // template<...>
+   CT_WHERE_SPEC,          // 'where' : used in C# generic constraint
 
    CT_ASSIGN,              // =, +=, /=, etc
    CT_ASSIGN_NL,           // Assign followed by a newline - fake item for indenting
@@ -132,13 +133,17 @@ enum c_token_t
    CT_CONSTR_COLON,        // colon after a constructor
    CT_D_ARRAY_COLON,       // D named array initializer colon
    CT_COND_COLON,          // conditional colon in  'b ? t : f'
+   CT_WHERE_COLON,         // C# where-constraint colon (after the type)
    CT_QUESTION,
    CT_COMMA,
 
    CT_ASM,
    CT_ATTRIBUTE,
+   CT_OC_AVAILABLE,
+   CT_OC_AVAILABLE_VALUE,
    CT_CATCH,
    CT_WHEN,
+   CT_WHERE,            // C# where clause
    CT_CLASS,
    CT_DELETE,
    CT_EXPORT,
@@ -151,7 +156,9 @@ enum c_token_t
    CT_PRIVATE,
    CT_PRIVATE_COLON,
    CT_THROW,
+   CT_NOEXCEPT,
    CT_TRY,
+   CT_BRACED_INIT_LIST,
    CT_USING,
    CT_USING_STMT,       // using (xxx) ...
    CT_D_WITH,           // D: paren+braced
@@ -165,6 +172,7 @@ enum c_token_t
    CT_UNITTEST,
    CT_UNSAFE,
    CT_FINALLY,
+   CT_FIXED,            // C# fixed
    CT_IMPORT,
    CT_D_SCOPE,
    CT_D_SCOPE_IF,
@@ -214,6 +222,7 @@ enum c_token_t
    CT_FUNC_TYPE,        // function type - foo in "typedef void (*foo)(void)"
    CT_FUNC_VAR,         // foo and parent type of first parens in "void (*foo)(void)"
    CT_FUNC_PROTO,       // function prototype
+   CT_FUNC_START,       // global DC member for functions(void ::func())
    CT_FUNC_CLASS_DEF,   // ctor or dtor for a class
    CT_FUNC_CLASS_PROTO, // ctor or dtor for a class
    CT_FUNC_CTOR_VAR,    // variable or class initialization
@@ -223,6 +232,7 @@ enum c_token_t
    CT_MACRO,            // a macro def
    CT_QUALIFIER,        // static, const, etc
    CT_EXTERN,           // extern
+   CT_DECLSPEC,         // __declspec
    CT_ALIGN,            // paren'd qualifier: align(4) struct a { }
    CT_TYPE,
    CT_PTR_TYPE,         // a '*' as part of a type
@@ -334,6 +344,10 @@ enum c_token_t
    CT_ANNOTATION,   // @interface or @something(...)
    CT_FOR_COLON,    // colon in "for ( TYPE var: EXPR ) { ... }"
    CT_DOUBLE_BRACE, // parent for double brace
+
+   /* Clang */
+   CT_CNG_HASINC,   // Clang: __has_include()
+   CT_CNG_HASINCN,  // Clang: __has_include_next()
 
    // extensions for Qt macros
    CT_Q_EMIT,       // guy 2015-10-16

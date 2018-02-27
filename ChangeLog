@@ -1,3 +1,56 @@
+Change highlights in current git (December 2017)
+-------------------------------------------------------------------------------
+
+Bugfix:
+ - Debian issue #881249 "FTBFS on armel/i386/mips64el/s390x: cpp_33057 fails"
+     is fixed
+ - Adopt many bugfix and tests from UT:
+     10000, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009, 10011,
+     10012, 10013, 10014, 10015, 10016, 10018, 10019, 10020, 10021, 10022,
+     10023, 10024, 10025, 10027, 10028, 10029, 10030, 10031, 10032, 10033,
+     10034, 10035, 10036, 10039, 10044, 10045, 10046, 10047, 10048, 10049,
+     10050, 10051, 10052, 10053, 10054, 10054, 10055, 10056, 10057, 10058,
+     10060, 10062, 10063, 10065, 10066, 10067, 10069, 10070, 10071, 10072,
+     10073, 10074, 10075, 10076, 10077, 10078, 10079, 10080, 10100, 10102,
+     10103, 10104,
+     60001, 60002, 60003, 60004, 60005, 60006, 60007, 60008, 60009, 60011,
+     60012, 60013, 60014, 60015, 60016, 60017, 60018, 60019, 60020, 60021,
+     60022, 60023, 60024, 60025, 60026, 60027, 60028, 60029, 60030, 60031,
+     60032, 60033, 60034, 60036, 60037, 60038, 60039, 60040
+
+New:
+  - Add crash handling for Windows
+
+Change highlights in uncrustify-0.66 (November 2017)
+-------------------------------------------------------------------------------
+
+New options:
+  - indent_ignore_asm_block              Nov 05
+  - sp_angle_colon                       Oct 17
+  - nl_func_call_empty                   Sep 30
+  - nl_func_call_paren_empty             Sep 30
+  - align_func_params_span               Sep 29
+  - align_func_params_thresh             Sep 29
+  - align_func_params_gap                Sep 29
+  - nl_func_call_paren                   Jul 25
+  - indent_paren_after_func_def          Jul 21
+  - indent_paren_after_func_decl         Jul 21
+  - indent_paren_after_func_call         Jul 21
+  - nl_func_paren_empty                  Jul 07
+  - nl_func_def_paren_empty              Jul 07
+  - indent_switch_pp                     Jun 22
+  - pp_indent_case                       Jun 22
+  - pp_indent_func_def                   Jun 22
+  - pp_indent_extern                     Jun 22
+  - pp_indent_brace                      Jun 22
+
+Changing option:
+  - The option name is changed from 'align_number_left' to 'align_number_right' 
+
+Bugfix:
+ - Issue # 548, 1098, 1103, 1108, 1112, 1127, 1134, 1158, 1165, 1170, 1187,
+     1200, 1203, 1236, 1249, 1310, 1315, 1340, 1349, 1352, 1366 are fixed
+
 Change highlights in uncrustify-0.65 (May 2017)
 -------------------------------------------------------------------------------
 

@@ -43,6 +43,9 @@ elseif(CMAKE_COMPILER_IS_GNUCXX)
     endif()
     unset(flag_var)
   endforeach()
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 5)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-missing-field-initializers")
+  endif()
   unset(gcc_warning_flags)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_definitions(-std=gnu++0x)
@@ -120,7 +123,7 @@ endif()
 #
 
 # FIXME: the version number should be automatically integrated
-set(CURRENT_VERSION "Uncrustify-0.65_f")
+set(CURRENT_VERSION "Uncrustify-0.66.1_f")
 
 option(NoGitVersionString "Do not use make_version.py and git to build a version string" OFF)
 if(NOT NoGitVersionString)
@@ -195,7 +198,8 @@ add_executable(uncrustify
   src/options_for_QT.cpp
   src/output.cpp
   src/parens.cpp
-  src/parse_frame.cpp
+  src/frame_list.cpp
+  src/ParseFrame.cpp
   src/punctuators.cpp
   src/semicolons.cpp
   src/sorting.cpp
@@ -223,6 +227,7 @@ add_executable(uncrustify
   src/md5.h
   src/options.h
   src/options_for_QT.h
+  src/ParseFrame.h
   src/prototypes.h
   src/punctuators.h
   src/token_enum.h

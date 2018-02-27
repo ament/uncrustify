@@ -472,8 +472,8 @@ void output_text(FILE *pfile)
    // loop over the whole chunk list
    for (pc = chunk_get_head(); pc != nullptr; pc = chunk_get_next(pc))
    {
-      LOG_FMT(LOUTIND, "%s(%d): text() is %s, type is %s, orig_col is %zu, column is %zu\n",
-              __func__, __LINE__, pc->text(), get_token_name(pc->type), pc->orig_col, pc->column);
+      LOG_FMT(LOUTIND, "%s(%d): text() is %s, type is %s, orig_col is %zu, column is %zu, nl is %zu\n",
+              __func__, __LINE__, pc->text(), get_token_name(pc->type), pc->orig_col, pc->column, pc->nl_count);
       cpd.output_tab_as_space = (  cpd.settings[UO_cmt_convert_tab_to_spaces].b
                                 && chunk_is_comment(pc));
       if (pc->type == CT_NEWLINE)
@@ -500,7 +500,7 @@ void output_text(FILE *pfile)
                // Try to keep the same relative spacing
                chunk_t *prev = chunk_get_prev(pc);
 
-               if (prev && prev->type == CT_PP_IGNORE)
+               if (chunk_is_token(prev, CT_PP_IGNORE))
                {
                   /*
                    * Want to completely leave alone PP_IGNORE'd blocks because
@@ -582,6 +582,8 @@ void output_text(FILE *pfile)
       }
       else if (pc->type == CT_JUNK || pc->type == CT_IGNORED)
       {
+         LOG_FMT(LOUTIND, "%s(%d): orig_line is %zu, orig_col is %zu,\npc->text() >%s<, pc->str.size() is %zu\n",
+                 __func__, __LINE__, pc->orig_line, pc->orig_col, pc->text(), pc->str.size());
          // do not adjust the column for junk
          add_text(pc->str, true);
       }
@@ -602,10 +604,10 @@ void output_text(FILE *pfile)
                size_t lvlcol;
                /*
                 * FIXME: it would be better to properly set column_indent in
-                * indent_text(), but this hack for '}' and ':' seems to work.
+                * indent_text(), but this hack for '}' and '#' seems to work.
                 */
                if (  pc->type == CT_BRACE_CLOSE
-                  || chunk_is_str(pc, ":", 1)
+                  || pc->type == CT_CASE_COLON
                   || pc->type == CT_PREPROC)
                {
                   lvlcol = pc->column;
@@ -1054,8 +1056,7 @@ static bool can_combine_comment(chunk_t *pc, cmt_reflow &cmt)
    {
       // Make sure the comment is the same type at the same column
       next = chunk_get_next(next);
-      if (  next != nullptr
-         && next->type == pc->type
+      if (  chunk_is_token(next, pc->type)
          && (  (next->column == 1 && pc->column == 1)
             || (next->column == cmt.base_col && pc->column == cmt.base_col)
             || (next->column > cmt.base_col && pc->parent_type == CT_COMMENT_END)))
@@ -1612,7 +1613,7 @@ static void output_comment_multi(chunk_t *pc)
 static bool kw_fcn_filename(chunk_t *cmt, unc_text &out_txt)
 {
    UNUSED(cmt);
-   out_txt.append(path_basename(cpd.filename));
+   out_txt.append(path_basename(cpd.filename.c_str()));
    return(true);
 }
 
@@ -1912,7 +1913,7 @@ static bool kw_fcn_fclass(chunk_t *cmt, unc_text &out_txt)
    {
       // if outside a class, we expect "CLASS::METHOD(...)"
       chunk_t *tmp = chunk_get_prev_ncnl(fcn);
-      if (tmp != nullptr && tmp->type == CT_OPERATOR)
+      if (chunk_is_token(tmp, CT_OPERATOR))
       {
          tmp = chunk_get_prev_ncnl(tmp);
       }

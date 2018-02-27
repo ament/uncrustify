@@ -66,6 +66,9 @@
 #endif
 
 
+using namespace std;
+
+
 // Global data
 cp_data_t cpd;
 
@@ -314,11 +317,65 @@ static void redir_stdout(const char *output_file)
    }
 }
 
+// Currently, the crash handler is only supported while building under MSVC
+#if defined (WIN32) && defined (_MSC_VER)
+
+
+void setup_crash_handling()
+{
+   // prevent crash popup. uncrustify is a batch processing tool and a popup is unacceptable.
+   ::SetErrorMode(::GetErrorMode() | SEM_NOGPFAULTERRORBOX);
+
+   struct local
+   {
+      static LONG WINAPI crash_filter(_In_ struct _EXCEPTION_POINTERS *exceptionInfo)
+      {
+         __try
+         {
+            LOG_FMT(LERR, "crash_filter: exception 0x%08X at [%d:%d] (ip=%p)",
+                    exceptionInfo->ExceptionRecord->ExceptionCode,
+                    cpd.line_number, cpd.column,
+                    exceptionInfo->ExceptionRecord->ExceptionAddress);
+            log_func_stack(LERR, " [CallStack:", "]\n", 0);
+
+            // treat an exception the same as a parse failure. exceptions can result from parse failures where we
+            // do not have specific handling (null-checks for particular parse paths etc.) and callers generally
+            // won't care about the difference. they just want to know it failed.
+            exit(EXIT_FAILURE);
+         }
+         __except (EXCEPTION_EXECUTE_HANDLER)
+         {
+            // have to be careful of crashes in crash handling code
+         }
+
+         // safety - note that this will not flush like we need, but at least will get the right return code
+         ::ExitProcess(EXIT_FAILURE);
+      }
+   };
+
+   // route all crashes through our own handler
+   ::SetUnhandledExceptionFilter(local::crash_filter);
+}
+
+#else
+
+
+void setup_crash_handling()
+{
+   // TODO: unixes
+}
+
+#endif
+
 
 int main(int argc, char *argv[])
 {
    // initialize the global data
    cpd.unc_off_used = false;
+
+   setup_crash_handling();
+
+   init_keywords();
 
    // check keyword sort
    assert(keywords_are_sorted());
@@ -570,8 +627,8 @@ int main(int argc, char *argv[])
     */
    if (!cfg_file.empty())
    {
-      cpd.filename = cfg_file.c_str();
-      if (load_option_file(cpd.filename) < 0)
+      cpd.filename = cfg_file;
+      if (load_option_file(cpd.filename.c_str()) < 0)
       {
          usage_exit("Unable to load the config file", argv[0], EX_IOERR);
       }
@@ -923,8 +980,10 @@ static void make_folders(const string &filename)
          outname[idx] = 0; // mark the end of the subpath
 
          // create subfolder if it is not the start symbol of a path
+         // and not a Windows drive letter
          if (  (strcmp(&outname[last_idx], ".") != 0)
-            && (strcmp(&outname[last_idx], "..") != 0))
+            && (strcmp(&outname[last_idx], "..") != 0)
+            && (!(last_idx == 0 && idx == 2 && outname[1] == ':')))
          {
             int status;    // Coverity CID 75999
             status = mkdir(outname, 0750);
@@ -1020,7 +1079,7 @@ static int load_mem_file_config(const char *filename, file_mem &fm)
    char buf[1024];
 
    snprintf(buf, sizeof(buf), "%.*s%s",
-            path_dirname_len(cpd.filename), cpd.filename, filename);
+            path_dirname_len(cpd.filename.c_str()), cpd.filename.c_str(), filename);
 
    retval = load_mem_file(buf, fm);
    if (retval < 0)
@@ -1181,8 +1240,8 @@ static bool bout_content_matches(const file_mem &fm, bool report_status)
       if (report_status)
       {
          fprintf(stderr, "FAIL: %s (File size changed from %u to %u)\n",
-                 cpd.filename,
-                 static_cast<int>(fm.raw.size()), static_cast<int>(cpd.bout->size()));
+                 cpd.filename.c_str(), static_cast<int>(fm.raw.size()),
+                 static_cast<int>(cpd.bout->size()));
          log_flush(true);
       }
       is_same = false;
@@ -1196,7 +1255,7 @@ static bool bout_content_matches(const file_mem &fm, bool report_status)
             if (report_status)
             {
                fprintf(stderr, "FAIL: %s (Difference at byte %u)\n",
-                       cpd.filename, idx);
+                       cpd.filename.c_str(), idx);
                log_flush(true);
             }
             is_same = false;
@@ -1206,7 +1265,8 @@ static bool bout_content_matches(const file_mem &fm, bool report_status)
    }
    if (is_same && report_status)
    {
-      fprintf(stdout, "PASS: %s (%u bytes)\n", cpd.filename, static_cast<int>(fm.raw.size()));
+      fprintf(stdout, "PASS: %s (%u bytes)\n",
+              cpd.filename.c_str(), static_cast<int>(fm.raw.size()));
    }
 
    return(is_same);
@@ -1711,15 +1771,25 @@ void uncrustify_file(const file_mem &fm, FILE *pfout,
    }
 
    // Check for embedded 0's (represents a decoding failure or corrupt file)
+   size_t count_line   = 1;
+   size_t count_column = 1;
    for (int idx = 0; idx < static_cast<int>(data.size()) - 1; idx++)
    {
       if (data[idx] == 0)
       {
-         LOG_FMT(LERR, "An embedded 0 was found in '%s'.\n", cpd.filename);
+         LOG_FMT(LERR, "An embedded 0 was found in '%s' %zu:%zu.\n",
+                 cpd.filename.c_str(), count_line, count_column);
          LOG_FMT(LERR, "The file may be encoded in an unsupported Unicode format.\n");
          LOG_FMT(LERR, "Aborting.\n");
          cpd.error_count++;
          return;
+      }
+
+      count_column++;
+      if (data[idx] == '\n')
+      {
+         count_line++;
+         count_column = 1;
       }
    }
 
@@ -1826,6 +1896,10 @@ void uncrustify_file(const file_mem &fm, FILE *pfout,
          {
             newlines_squeeze_ifdef();
          }
+         if (cpd.settings[UO_nl_squeeze_paren_close].b)
+         {
+            newlines_squeeze_paren_close();
+         }
          do_blank_lines();
          newlines_eat_start_end();
          newlines_functions_remove_extra_blank_lines();
@@ -1885,8 +1959,7 @@ void uncrustify_file(const file_mem &fm, FILE *pfout,
       }
 
       // Align everything else, reindent and break at code_width
-      first          = true;
-      cpd.pass_count = 3;
+      first = true;
       do
       {
          align_all();
@@ -1905,7 +1978,7 @@ void uncrustify_file(const file_mem &fm, FILE *pfout,
                first = false;
             }
          }
-      } while (old_changes != cpd.changes && cpd.pass_count-- > 0);
+      } while (old_changes != cpd.changes);
 
       // And finally, align the backslash newline stuff
       align_right_comments();
@@ -1968,11 +2041,11 @@ void uncrustify_end()
    cpd.unc_off     = false;
    cpd.al_cnt      = 0;
    cpd.did_newline = true;
-   cpd.frame_count = 0;
-   cpd.pp_level    = 0;
-   cpd.changes     = 0;
-   cpd.in_preproc  = CT_NONE;
-   cpd.consumed    = false;
+   cpd.frames.clear();
+   cpd.pp_level   = 0;
+   cpd.changes    = 0;
+   cpd.in_preproc = CT_NONE;
+   cpd.consumed   = false;
    memset(cpd.le_counts, 0, sizeof(cpd.le_counts));
    cpd.preproc_ncnl_count                     = 0;
    cpd.ifdef_over_whole_file                  = 0;
@@ -2028,16 +2101,18 @@ struct lang_name_t
 
 static lang_name_t language_names[] =
 {
-   { "C",    LANG_C             },
-   { "CPP",  LANG_CPP           },
-   { "D",    LANG_D             },
-   { "CS",   LANG_CS            },
-   { "VALA", LANG_VALA          },
-   { "JAVA", LANG_JAVA          },
-   { "PAWN", LANG_PAWN          },
-   { "OC",   LANG_OC            },
-   { "OC+",  LANG_OC | LANG_CPP },
-   { "ECMA", LANG_ECMA          },
+   { "C",        LANG_C                        },
+   { "CPP",      LANG_CPP                      },
+   { "D",        LANG_D                        },
+   { "CS",       LANG_CS                       },
+   { "VALA",     LANG_VALA                     },
+   { "JAVA",     LANG_JAVA                     },
+   { "PAWN",     LANG_PAWN                     },
+   { "OC",       LANG_OC                       },
+   { "OC+",      LANG_OC | LANG_CPP            },
+   { "CS+",      LANG_CS | LANG_CPP            },
+   { "ECMA",     LANG_ECMA                     },
+   { "C-Header", LANG_OC | LANG_CPP | FLAG_HDR },
 };
 
 
@@ -2087,30 +2162,30 @@ struct lang_ext_t
 //! known filename extensions linked to the corresponding programming language
 struct lang_ext_t language_exts[] =
 {
-   { ".c",    "C"    },
-   { ".cpp",  "CPP"  },
-   { ".d",    "D"    },
-   { ".cs",   "CS"   },
-   { ".vala", "VALA" },
-   { ".java", "JAVA" },
-   { ".pawn", "PAWN" },
-   { ".p",    "PAWN" },
-   { ".sma",  "PAWN" },
-   { ".inl",  "PAWN" },
-   { ".h",    "CPP"  },
-   { ".cxx",  "CPP"  },
-   { ".hpp",  "CPP"  },
-   { ".hxx",  "CPP"  },
-   { ".cc",   "CPP"  },
-   { ".cp",   "CPP"  },
-   { ".C",    "CPP"  },
-   { ".CPP",  "CPP"  },
-   { ".c++",  "CPP"  },
-   { ".di",   "D"    },
-   { ".m",    "OC"   },
-   { ".mm",   "OC+"  },
-   { ".sqc",  "C"    }, // embedded SQL
-   { ".es",   "ECMA" },
+   { ".c",    "C"        },
+   { ".cpp",  "CPP"      },
+   { ".d",    "D"        },
+   { ".cs",   "CS"       },
+   { ".vala", "VALA"     },
+   { ".java", "JAVA"     },
+   { ".pawn", "PAWN"     },
+   { ".p",    "PAWN"     },
+   { ".sma",  "PAWN"     },
+   { ".inl",  "PAWN"     },
+   { ".h",    "C-Header" },
+   { ".cxx",  "CPP"      },
+   { ".hpp",  "CPP"      },
+   { ".hxx",  "CPP"      },
+   { ".cc",   "CPP"      },
+   { ".cp",   "CPP"      },
+   { ".C",    "CPP"      },
+   { ".CPP",  "CPP"      },
+   { ".c++",  "CPP"      },
+   { ".di",   "D"        },
+   { ".m",    "OC"       },
+   { ".mm",   "OC+"      },
+   { ".sqc",  "C"        },  // embedded SQL
+   { ".es",   "ECMA"     },
 };
 
 
