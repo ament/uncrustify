@@ -9,7 +9,7 @@
   <maintainer email="dthomas@osrfoundation.org">Dirk Thomas</maintainer>
   <license>GNU GENERAL PUBLIC LICENSE Version 3</license>
 
-  <url>https://github.com/bengardner/uncrustify</url>
+  <url>https://github.com/uncrustify/uncrustify</url>
 
   <build_depend>ament_cmake_core</build_depend>
 
